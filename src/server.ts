@@ -1439,7 +1439,7 @@ function makeActBee(): ActBee {
         historyRef: response.headers.get('swarm-act-history-address') ?? result.historyref ?? '',
       }
     },
-    // Not through bee-js: 13.2.0 takes references of 32 or 64 bytes only, and
+    // Not through bee-js: its Reference takes 32 or 64 bytes only (14.0.0 too), and
     // Bee 2.8.4 answers with an 81-byte list reference (#5744). bee-js would
     // fail on the answer after Bee had already made the change.
     async patchGrantees(stampId, granteeRef, historyRef, add, revoke) {
