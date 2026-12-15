@@ -304,6 +304,7 @@ function BuyDriveModal({
           depth: selectedSize.depth,
           encrypted: isEncrypted,
           label: driveName.trim(),
+          autoExtendMonths: keepAlive ? keepAliveDuration.months : undefined,
         })
 
         newBatchId = result.batchID
@@ -313,6 +314,8 @@ function BuyDriveModal({
           depth: selectedSize.depth,
           immutable: true,
           label: driveName.trim(),
+          encrypted: isEncrypted,
+          autoExtendMonths: keepAlive ? keepAliveDuration.months : undefined,
         })
 
         newBatchId = result.batchID
@@ -695,7 +698,14 @@ function ExtendModal({
       const raw = err?.message ?? 'Failed to extend drive.'
       // Bee errors come back as 'Bee API /…: 500 {"code":500,"message":"…"}'
       const inner = raw.match(/"message"\s*:\s*"([^"]+)"/)?.[1]
-      const msg = raw.includes('402') ? 'Not enough xBZZ. Add xBZZ to your wallet first.' : (inner ?? raw)
+      // Bee 2.8.4 stops waiting for a transaction after 120 s (504). It is
+      // still out and usually goes through — a second try would pay again.
+      const pending = /: 504\b/.test(raw)
+      const msg = pending
+        ? 'This is taking longer than usual to confirm on the network. Don’t repeat it yet — check the drive again in a few minutes.'
+        : raw.includes('402')
+          ? 'Not enough xBZZ. Add xBZZ to your wallet first.'
+          : (inner ?? raw)
 
       setExtendError(msg)
     } finally {
@@ -2480,6 +2490,9 @@ function AddFilePanel({
         isEncrypted: encrypted || undefined,
         actPublisher: encrypted ? addresses?.publicKey : undefined,
         actHistoryRef: uploadHistoryAddress || undefined,
+        ...(encrypted && type !== 'file'
+          ? { collectionPaths: uploadEntries.map(e => e.path), collectionIndex: indexDocument }
+          : {}),
         ...(pendingTag !== undefined ? { pendingTagUid: pendingTag } : {}),
       }
 
@@ -3252,13 +3265,19 @@ export default function Drive() {
   // Re-encrypt + re-upload a drive's files under its current ACT, then refresh
   // the shared metadata feed. Fixes access after a revoke rotated the key, and
   // pushes any deferred-only content onto the network. Clears the keyRotated flag.
-  async function handleRepublish(driveId: string, historyOverride?: string) {
+  /** Resolves true when the drive's files are under its current key (also when there was nothing to do). */
+  async function handleRepublish(driveId: string, historyOverride?: string): Promise<boolean> {
     const meta = driveMetadata.get(driveId)
     const driveRecords = records.filter(r => r.driveId === driveId)
 
     // Auto-run after a revoke: an empty drive has nothing to re-encrypt —
     // skip silently instead of surfacing "nothing to re-publish" as an error.
-    if (historyOverride && !driveRecords.some(r => r.isEncrypted && r.actHistoryRef)) return
+    if (historyOverride && !driveRecords.some(r => r.isEncrypted && r.actHistoryRef)) {
+      // Nothing is under the old key, so nothing waits for a re-publish.
+      driveMetadata.update(driveId, { keyRotated: false })
+
+      return true
+    }
     // actPublisher isn't stored on driveMetadata — it lives on the file records
     // (and equals this node's publicKey). Source it the same way the Share modal
     // does, falling back to the record / current node.
@@ -3273,7 +3292,7 @@ export default function Drive() {
     if (!actPublisher || !currentHistoryRef) {
       setRepublishState({ driveId, text: 'This drive isn’t ready to re-publish yet.' })
 
-      return
+      return false
     }
     setRepublishing(true)
     setRepublishState({ driveId, text: 'Starting…' })
@@ -3289,8 +3308,12 @@ export default function Drive() {
       })
       driveMetadata.update(driveId, { keyRotated: false })
       setRepublishState({ driveId, text: 'Re-published — everyone with access can open all files again.' })
+
+      return true
     } catch (e) {
       setRepublishState({ driveId, text: `Re-publish failed: ${(e as Error).message}` })
+
+      return false
     } finally {
       setRepublishing(false)
     }
@@ -3657,7 +3680,7 @@ export default function Drive() {
                 }}
                 onWrapperRef={ref => driveMetadata.update(showShareModal, { lastWrapperRef: ref })}
                 onGranteeCount={n => driveMetadata.update(showShareModal, { granteeCount: n })}
-                onUpdate={({ granteeRef, historyRef, granteeCount, keyRotated }) => {
+                onUpdate={async ({ granteeRef, historyRef, granteeCount, keyRotated }) => {
                   driveMetadata.update(showShareModal, {
                     granteeRef,
                     actHistoryRef: historyRef,
@@ -3670,7 +3693,9 @@ export default function Drive() {
                   // existing content. Run it automatically — the manual
                   // button stays as the retry path. historyRef is passed
                   // explicitly because the metadata state hasn't flushed yet.
-                  if (keyRotated && !republishing) void handleRepublish(showShareModal, historyRef)
+                  if (!keyRotated) return true
+
+                  return republishing ? false : handleRepublish(showShareModal, historyRef)
                 }}
                 keyRotated={driveMetadata.get(showShareModal)?.keyRotated}
                 republishing={republishing}
@@ -3955,7 +3980,7 @@ export default function Drive() {
         >
           <p className="text-xs" style={{ color: 'rgb(var(--fg))' }}>
             {republishMsgFor(activeDriveId) ??
-              'A grantee was revoked, so this drive’s key changed. Re-publish so people you grant can open the existing files.'}
+              'This drive’s key changed. Re-publish so the people you share it with can open the existing files.'}
           </p>
           {!republishing && driveMetadata.get(activeDriveId)?.keyRotated && (
             <button
@@ -4259,7 +4284,7 @@ export default function Drive() {
               }}
               onWrapperRef={ref => driveMetadata.update(showShareModal, { lastWrapperRef: ref })}
               onGranteeCount={n => driveMetadata.update(showShareModal, { granteeCount: n })}
-              onUpdate={({ granteeRef, historyRef, granteeCount, keyRotated }) => {
+              onUpdate={async ({ granteeRef, historyRef, granteeCount, keyRotated }) => {
                 driveMetadata.update(showShareModal, {
                   granteeRef,
                   actHistoryRef: historyRef,
@@ -4269,7 +4294,9 @@ export default function Drive() {
 
                 // Auto re-publish after a revoke — see the drive-detail modal's
                 // onUpdate for the reasoning.
-                if (keyRotated && !republishing) void handleRepublish(showShareModal, historyRef)
+                if (!keyRotated) return true
+
+                return republishing ? false : handleRepublish(showShareModal, historyRef)
               }}
               keyRotated={driveMetadata.get(showShareModal)?.keyRotated}
               republishing={republishing}

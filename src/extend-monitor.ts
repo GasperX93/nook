@@ -34,7 +34,7 @@ export interface AutoExtendEntry {
   /** Unix ms of the last successful auto-extension. */
   lastExtendedAt?: number
   /** Present while the last attempt failed; cleared on success. */
-  lastFailure?: { at: number; reason: string }
+  lastFailure?: { at: number; reason: string; pending?: PendingCharge }
   /** Unix ms — 'upcoming-charge' was sent for the current lead window (#138). */
   notifiedUpcomingAt?: number
   /** Unix ms — 'charge-blocked' was sent for the current failure (#138). */
@@ -263,12 +263,40 @@ export async function runExtendCheck(beeFetch: BeeFetch = realBeeFetch): Promise
   return getAutoExtendFailures().length > 0
 }
 
-function recordFailure(batchId: string, reason: string): void {
+/**
+ * An extension Bee stopped waiting for (504 since Bee 2.8.4): the transaction
+ * is still out. If the drive turns out extended on a later pass, this is the
+ * charge to put on record.
+ */
+interface PendingCharge {
+  driveLabel: string
+  months: number
+  amountXbzz: string
+  amountPlur: string
+  /** The drive's time left when the extension was sent. */
+  ttlBefore: number
+}
+
+/** A transaction not mined two hours after Bee stopped waiting is taken as lost. */
+const PENDING_CHARGE_MS = 2 * 60 * 60_000
+
+/**
+ * Whether the drive's time now shows that the pending extension landed: soon
+ * after it was sent, and longer by at least half of what it was to add (a
+ * drive extended by hand in between can't be told apart — rare, same amount).
+ */
+export function pendingChargeLanded(pending: PendingCharge, sentAt: number, ttlNow: number, now = Date.now()): boolean {
+  const added = pending.months * 30 * DAY_SECONDS
+
+  return now - sentAt < PENDING_CHARGE_MS && ttlNow >= pending.ttlBefore + added / 2
+}
+
+function recordFailure(batchId: string, reason: string, pending?: PendingCharge): void {
   const settings = getAutoExtendSettings()
   const entry = settings[batchId]
 
   if (!entry) return
-  entry.lastFailure = { at: Date.now(), reason }
+  entry.lastFailure = { at: Date.now(), reason, ...(pending ? { pending } : {}) }
   settings[batchId] = entry
   saveSettings(settings)
   logger.error(`auto-extend failed for ${batchId.slice(0, 8)}: ${reason}`)
@@ -348,6 +376,22 @@ async function checkOneBatch(
     const costXbzz = formatXbzz(totalCost)
 
     if (!shouldExtend(entry, batch.ttl)) {
+      // An extension Bee stopped waiting for went through after all: record the charge.
+      const late = entry.lastFailure?.pending
+
+      if (late && entry.lastFailure && pendingChargeLanded(late, entry.lastFailure.at, batch.ttl)) {
+        const { ttlBefore: _ttlBefore, ...charge } = late
+
+        pushNotification({
+          type: 'charge-executed',
+          title: `Extended drive "${late.driveLabel}" by ${late.months} month${late.months === 1 ? '' : 's'}`,
+          body: `${late.amountXbzz} xBZZ was spent from your wallet to keep this drive alive.`,
+          link: '/drive',
+          data: { batchId, ...charge },
+          desktop: true,
+        })
+      }
+
       // Healthy — make sure no stale failure keeps a banner alive.
       if (entry.lastFailure) recordSuccessLikeClear(batchId)
 
@@ -433,6 +477,20 @@ async function checkOneBatch(
 
     // Chain transaction — generous timeout, mined before Bee responds.
     const topup = await beeFetch(`/stamps/topup/${batchId}/${amount.toString()}`, { method: 'PATCH' }, 180_000)
+
+    if (topup.status === 504) {
+      // Not failed: Bee stopped waiting after 120 s. The next pass reads the
+      // drive's time again before it pays, so this is not paid twice.
+      recordFailure(batchId, 'The extension is still being confirmed on the network', {
+        driveLabel: label,
+        months: entry.months,
+        amountXbzz: costXbzz,
+        amountPlur: totalCost.toString(),
+        ttlBefore: fresh.ttl,
+      })
+
+      return BigInt(0)
+    }
 
     if (!topup.ok) {
       recordFailure(batchId, `Extension transaction failed (${topup.status})`)

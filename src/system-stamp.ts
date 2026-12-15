@@ -9,6 +9,7 @@ import { getMode } from './funding-monitor'
 import { logger } from './logger'
 import { pushNotification } from './notifications'
 import { getPath } from './path'
+import { BEE_RECOVERED_LABEL } from './pending-purchase'
 import { purchaseCostPlur, recordPurchase } from './purchases'
 
 /**
@@ -110,6 +111,12 @@ interface StampState {
   buyStoppedNotified?: boolean
   /** The full/old reserve the "add funds to replace it" notice was shown for. */
   replaceBlockedNotifiedFor?: string
+  /**
+   * A purchase Bee stopped waiting for (504, Bee 2.8.4): the transaction may
+   * still be mined. Bee then lists the batch under its own label, not ours —
+   * `knownIds` (every batch listed before the purchase) tells it apart.
+   */
+  pendingBuy?: { sentAt: number; knownIds: string[]; amountPerChunk: string }
 }
 
 function readState(): StampState {
@@ -262,6 +269,32 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
       return 'exists'
     }
 
+    // A purchase Bee gave up waiting for has been mined after all: Bee lists
+    // it without our label. Take it as the reserve instead of buying another.
+    if (state.pendingBuy) {
+      const known = new Set(state.pendingBuy.knownIds)
+      const late = (stamps ?? []).find(
+        s => s.label === BEE_RECOVERED_LABEL && s.depth === SYSTEM_STAMP_DEPTH && !known.has(s.batchID),
+      )
+
+      if (late) {
+        const res = await beeFetch(`/stamps/${late.batchID}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label: SYSTEM_STAMP_LABEL }),
+        })
+
+        if (!res.ok) {
+          logger.error(`system-stamp: labelling ${late.batchID.slice(0, 8)} failed (${res.status}) — will retry`)
+
+          return 'skipped'
+        }
+        await settleBought(late.batchID, BigInt(state.pendingBuy.amountPerChunk), labelled, beeFetch)
+
+        return 'bought'
+      }
+    }
+
     // Bought (or being bought) moments ago but not listed yet — never buy twice.
     if (buySettling()) return 'exists'
 
@@ -346,6 +379,22 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
       return 'failed'
     }
 
+    if (buyRes.status === 504) {
+      // Bee 2.8.4 stops waiting after 120 s and answers 504; the transaction
+      // may still be mined. Like no answer: buySentAt stays. The batch would
+      // come back without our label, so remember what was listed before.
+      writeState({
+        pendingBuy: {
+          sentAt: Date.now(),
+          knownIds: (stamps ?? []).map(s => s.batchID),
+          amountPerChunk: amountPerChunk.toString(),
+        },
+      })
+      recordBuyFailure(failures, '504', state.buyStoppedNotified)
+
+      return 'failed'
+    }
+
     if (!buyRes.ok) {
       writeState({ buySentAt: undefined })
       recordBuyFailure(failures, String(buyRes.status), state.buyStoppedNotified)
@@ -354,53 +403,7 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
     }
     const { batchID } = (await buyRes.json()) as { batchID: string }
 
-    writeState({
-      buySentAt: undefined,
-      boughtBatchId: batchID,
-      boughtAt: Date.now(),
-      boughtListed: undefined,
-      buyFailures: 0,
-      lastBuyFailureAt: undefined,
-      buyStoppedNotified: undefined,
-      lowFundsNotifiedAt: undefined,
-      replaceBlockedNotifiedFor: undefined,
-    })
-
-    // Auto-renew ON by default — this space expiring means unreachable
-    // identity and lost unsent messages; opting out lives in Settings. A
-    // replacement keeps the user's on/off choice.
-    const previous = replacing ? getAutoExtendSettings()[replacing.batchID.toLowerCase()] : undefined
-
-    setAutoExtendSetting(batchID, previous?.enabled ?? true, SYSTEM_STAMP_MONTHS)
-    recordPurchase({
-      kind: 'create',
-      batchId: batchID,
-      label: SYSTEM_STAMP_LABEL,
-      amountPlur: purchaseCostPlur(amountPerChunk.toString(), SYSTEM_STAMP_DEPTH),
-    })
-
-    for (const old of labelled) await retireReserve(old, beeFetch)
-
-    pushNotification(
-      replacing
-        ? {
-            type: 'info',
-            title: 'New space for your identity & messages',
-            body: 'The previous space was full, so Nook set up a new one. The old one is no longer extended and runs out on its own.',
-            link: '/settings',
-          }
-        : {
-            type: 'info',
-            title: 'Reserved space for your identity & messages',
-            body: 'Nook set aside a small network space so you can be found and message reliably. It extends automatically — manage it in Settings.',
-            link: '/settings',
-          },
-    )
-    logger.info(
-      `system-stamp: bought ${batchID.slice(0, 8)} (depth ${SYSTEM_STAMP_DEPTH}, ${SYSTEM_STAMP_MONTHS}mo)${
-        replacing ? ` to replace ${replacing.batchID.slice(0, 8)}` : ''
-      }`,
-    )
+    await settleBought(batchID, amountPerChunk, labelled, beeFetch)
 
     return 'bought'
   } catch (error) {
@@ -410,6 +413,65 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
   } finally {
     inFlight = false
   }
+}
+
+/** Everything that follows a reserve purchase — one Bee answered, or one found listed later. */
+async function settleBought(
+  batchID: string,
+  amountPerChunk: bigint,
+  labelled: ReserveBatch[],
+  beeFetch: BeeFetch,
+): Promise<void> {
+  const replacing = labelled[0]
+
+  writeState({
+    buySentAt: undefined,
+    pendingBuy: undefined,
+    boughtBatchId: batchID,
+    boughtAt: Date.now(),
+    boughtListed: undefined,
+    buyFailures: 0,
+    lastBuyFailureAt: undefined,
+    buyStoppedNotified: undefined,
+    lowFundsNotifiedAt: undefined,
+    replaceBlockedNotifiedFor: undefined,
+  })
+
+  // Auto-renew ON by default — this space expiring means unreachable
+  // identity and lost unsent messages; opting out lives in Settings. A
+  // replacement keeps the user's on/off choice.
+  const previous = replacing ? getAutoExtendSettings()[replacing.batchID.toLowerCase()] : undefined
+
+  setAutoExtendSetting(batchID, previous?.enabled ?? true, SYSTEM_STAMP_MONTHS)
+  recordPurchase({
+    kind: 'create',
+    batchId: batchID,
+    label: SYSTEM_STAMP_LABEL,
+    amountPlur: purchaseCostPlur(amountPerChunk.toString(), SYSTEM_STAMP_DEPTH),
+  })
+
+  for (const old of labelled) await retireReserve(old, beeFetch)
+
+  pushNotification(
+    replacing
+      ? {
+          type: 'info',
+          title: 'New space for your identity & messages',
+          body: 'The previous space was full, so Nook set up a new one. The old one is no longer extended and runs out on its own.',
+          link: '/settings',
+        }
+      : {
+          type: 'info',
+          title: 'Reserved space for your identity & messages',
+          body: 'Nook set aside a small network space so you can be found and message reliably. It extends automatically — manage it in Settings.',
+          link: '/settings',
+        },
+  )
+  logger.info(
+    `system-stamp: bought ${batchID.slice(0, 8)} (depth ${SYSTEM_STAMP_DEPTH}, ${SYSTEM_STAMP_MONTHS}mo)${
+      replacing ? ` to replace ${replacing.batchID.slice(0, 8)}` : ''
+    }`,
+  )
 }
 
 export function startSystemStampMonitor(): void {

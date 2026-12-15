@@ -22,6 +22,7 @@ import {
   getAutoExtendFailures,
   getAutoExtendSettings,
   leadSeconds,
+  pendingChargeLanded,
   runExtendCheck,
   setAutoExtendSetting,
   shouldExtend,
@@ -324,5 +325,24 @@ describe('charge notifications (#138)', () => {
 
     expect(loadNotifications().filter(n => n.type === 'charge-blocked')).toHaveLength(1)
     expect(getAutoExtendFailures()).toHaveLength(1)
+  })
+})
+
+// Bee 2.8.4 stops waiting for a transaction after 120 s (504); it may still be mined.
+describe('an extension Bee stopped waiting for', () => {
+  const DAY = 86_400
+  const pending = { driveLabel: 'Photos', months: 1, amountXbzz: '1', amountPlur: '1', ttlBefore: 5 * DAY }
+  const sentAt = 1_000_000
+
+  it('counts as paid when the drive is longer by what it was to add, soon after', () => {
+    expect(pendingChargeLanded(pending, sentAt, 35 * DAY, sentAt + 60 * 60_000)).toBe(true)
+  })
+
+  it('does not when the drive’s time has not grown', () => {
+    expect(pendingChargeLanded(pending, sentAt, 5 * DAY, sentAt + 60 * 60_000)).toBe(false)
+  })
+
+  it('does not hours later — whatever extended the drive then was something else', () => {
+    expect(pendingChargeLanded(pending, sentAt, 35 * DAY, sentAt + 3 * 60 * 60_000)).toBe(false)
   })
 })

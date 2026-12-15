@@ -346,8 +346,10 @@ export function weiToDai(wei: string): string {
 /**
  * Usable size of a drive at this depth, in bytes — the Swarm docs "effective
  * volume" for plain uploads: what a batch stores with at most a 1-in-1000
- * chance that its fullest bucket fills up (Nook uploads are not chunk-encrypted
- * — ACT encrypts references — and use no erasure coding). Always pass BOTH
+ * chance that its fullest bucket fills up (no erasure coding). Since Bee 2.8.4
+ * uploads to an encrypted drive are chunk-encrypted too (#5744), so those hold
+ * somewhat less than this says (encrypted references are twice as long). Not
+ * shown separately. Always pass BOTH
  * arguments: without them bee-js uses its default table, which is the
  * encrypted + medium-erasure one (e.g. 2.38 GB instead of 2.60 GB at depth 21).
  */
@@ -772,8 +774,12 @@ export const beeApi = {
     actPublisher: string,
     historyRef: string,
     onProgress?: (pct: number) => void,
+    /** One file inside an encrypted folder/website, by its path. */
+    path?: string,
   ): Promise<Blob> => {
     const params = new URLSearchParams({ publisher: actPublisher, history: historyRef })
+
+    if (path) params.set('path', path)
     const r = await fetch(`/act/download/${hash}?${params}`, {
       headers: { Authorization: useAppStoreApiKey() },
     })

@@ -78,6 +78,7 @@ The app has two main layers:
 | `chequebook-monitor.ts` | Auto-funds the chequebook for bandwidth (deposits when balance drops below threshold) |
 | `identity-cache.ts` | Server-side cache for the wallet-derived identity (survives page reloads) |
 | `reclaimable.ts` | Deletable-drive engine (#99): uploads via etherchunk (client-side stamping + slot ledger), delete-frees-space, folders, upload jobs, on-chain expiry checks (#106) |
+| `pending-purchase.ts` | Drive purchases Bee stopped waiting for (504 since Bee 2.8.4): remembers them and, once the batch is mined and listed under Bee's `recovered` label, gives it its name, Activity entry and (deletable drives) its registration. The reserve does the same for itself in `system-stamp.ts` |
 | `reclaimable-registry.ts` | Registry of ledger-managed batches + poison guards (refuses Bee-stamped writes to them) |
 | `browser.ts` / `nook-deep-link.ts` | Opens the dashboard in the default browser; `nook://` protocol deep links (contact links) |
 | `status.ts` | `/status` endpoint — exposes `mode` (ultra-light/light), `assetsReady` |
@@ -91,7 +92,7 @@ The app has two main layers:
 
 **Startup sequence** (`index.ts`): migrations → splash → download Bee if needed → API key → claim port 3054 → start Koa server → init Bee config → launch Bee → start funding monitor → start chequebook monitor → setup tray → keep-alive loop.
 
-**Bundled Bee version**: `EXPECTED_BEE_VERSION` in `src/downloader.ts` (currently **2.8.3**). On launch the downloader compares the installed binary's version and force-redownloads on mismatch — existing installs auto-upgrade. The download must match the SHA-256 pinned in `BEE_SHA256` (same file) or it is thrown away — **on every Bee bump replace all checksums** (from the release's `bee_<version>_checksums.txt`, cross-checked with the GitHub asset digests).
+**Bundled Bee version**: `EXPECTED_BEE_VERSION` in `src/downloader.ts` (currently **2.8.4**). On launch the downloader compares the installed binary's version and force-redownloads on mismatch — existing installs auto-upgrade. The download must match the SHA-256 pinned in `BEE_SHA256` (same file) or it is thrown away — **on every Bee bump replace all checksums** (from the release's `bee_<version>_checksums.txt`, cross-checked with the GitHub asset digests).
 
 **Ultra-light / light mode**: New installs start in ultra-light mode (`swap-enable: false`, no `blockchain-rpc-endpoint`). Bee API is available immediately without funds. The funding monitor polls wallet balance every 15s. When xDAI is detected: stop Bee → write `blockchain-rpc-endpoint` and `swap-enable: true` → restart in light mode. Postage sync takes ~2–3 minutes thanks to clean snapshot loading.
 
@@ -151,6 +152,8 @@ Share links: `nook://drive-share?topic=<hex>&owner=<hex>&publisher=<hex>&…` (p
 ACT uses the **Bee node's public key** (from `/addresses`) as the sharing key, NOT the Nook identity key. The identity key is used for messaging and the identity feed (Nook address); ACT on account keys is a future direction.
 
 **Revoke rotates the ACT key** (Bee `pkg/accesscontrol`): content uploaded before a revoke stays encrypted under the OLD key, so a re-granted person can't open it until the drive is **re-published** (`ui/src/lib/republish.ts` re-encrypts files under the current key).
+
+**Bee 2.8.4 ACT format (#5744)**: ACT uploads and grantee lists return **81-byte references** (162 hex) and ACT uploads are always chunk-encrypted. bee-js 13.2.0 accepts 32/64-byte references only, so every ACT call goes through plain `fetch` (`makeActBee` in `server.ts`, `/act/download`) — never through bee-js. An ACT made before 2.8.4 gets a **new key on its first grantee change, an add too**: `act-head.ts` marks histories made/changed on 2.8.4 (`actNonced`) and reports `keyRotated` for the others, which triggers a re-publish. Re-publish now writes new chunks every time (fresh chunk keys), so it uses drive space again. Encrypted folders keep their file list on the record (`collectionPaths`) — the manifest can't be listed any more.
 
 **Shared/encrypted content uploads are direct** (`swarm-deferred-upload: false`) — deferred uploads left chunks on the local light node and recipients got 404s. This applies to ACT file/collection uploads, metadata, and the feed wrapper.
 

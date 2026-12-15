@@ -11,11 +11,15 @@
  *    reached the network) out to the network's storers via direct upload.
  *
  * The owner can decrypt their own content locally (they're the ACT publisher):
- * files are round-tripped directly; folders/websites are enumerated via their
- * mantaray manifest (ACT-aware since bee-js 12), every entry downloaded and
- * the collection re-uploaded as a whole, all under the drive's current
- * history; the metadata feed is rewritten last so recipients reading the feed
- * get references they can decrypt.
+ * files are round-tripped directly; for folders/websites every file is
+ * downloaded and the collection re-uploaded as a whole, all under the drive's
+ * current history; the metadata feed is rewritten last so recipients reading
+ * the feed get references they can decrypt.
+ *
+ * Which files a folder holds: one uploaded on Bee 2.8.4 or later carries the
+ * list on its record (`collectionPaths`) — its reference is 81 bytes and its
+ * manifest is encrypted, which bee-js 13.2.0 cannot read. An older folder has
+ * no list on its record; its manifest is read through bee-js as before.
  */
 import { Bee, MantarayNode } from '@ethersphere/bee-js'
 
@@ -44,10 +48,33 @@ export interface RepublishDeps {
  * (owner-side decrypt) so the collection can be re-uploaded under the current
  * key. Also recovers the index/error documents from the manifest root.
  */
-async function downloadCollectionEntries(
-  rec: UploadRecord,
-  actPublisher: string,
-): Promise<{ entries: FileEntry[]; indexDocument?: string; errorDocument?: string }> {
+type CollectionContent = { entries: FileEntry[]; indexDocument?: string; errorDocument?: string }
+
+/** A reference from before Bee 2.8.4: 32 or 64 bytes. */
+function isOldReference(hash: string): boolean {
+  return hash.length === 64 || hash.length === 128
+}
+
+/** Downloads the files of a folder whose record lists them, one path at a time. */
+async function downloadListedEntries(rec: UploadRecord, actPublisher: string): Promise<CollectionContent> {
+  const entries: FileEntry[] = []
+
+  for (const path of rec.collectionPaths ?? []) {
+    const blob = await beeApi.downloadFileWithACT(rec.hash, actPublisher, rec.actHistoryRef!, undefined, path)
+    const name = path.split('/').pop() ?? path
+
+    entries.push({ path, file: new File([blob], name, { type: blob.type || 'application/octet-stream' }) })
+  }
+
+  return { entries, indexDocument: rec.collectionIndex, errorDocument: rec.collectionError }
+}
+
+async function downloadCollectionEntries(rec: UploadRecord, actPublisher: string): Promise<CollectionContent> {
+  if (rec.collectionPaths?.length) return downloadListedEntries(rec, actPublisher)
+
+  if (!isOldReference(rec.hash)) {
+    throw new Error(`"${rec.name}" has no saved file list, so it can't be re-published. Upload it again.`)
+  }
   const bee = new Bee(getBeeUrl())
   const act = { actPublisher, actHistoryAddress: rec.actHistoryRef! }
   const root = await MantarayNode.unmarshal(bee, rec.hash, act)
@@ -97,6 +124,7 @@ export async function republishDrive(deps: RepublishDeps): Promise<void> {
     onProgress?.(`Re-publishing ${i + 1} of ${items.length}: ${rec.name}`)
 
     let result: { reference: string; historyAddress: string }
+    let collection: Partial<UploadRecord> = {}
 
     if (rec.type === 'file') {
       // Download decrypted content (owner holds the key + has it locally), then
@@ -111,12 +139,19 @@ export async function republishDrive(deps: RepublishDeps): Promise<void> {
       const { entries, indexDocument, errorDocument } = await downloadCollectionEntries(rec, actPublisher)
 
       if (entries.length === 0) throw new Error(`"${rec.name}" has no readable entries to re-publish.`)
-      const opts = rec.type === 'website' ? { indexDocument: indexDocument ?? 'index.html', errorDocument } : undefined
+      const index = indexDocument ?? (rec.type === 'website' ? 'index.html' : undefined)
+      const opts = index || errorDocument ? { indexDocument: index, errorDocument } : undefined
 
       result = await beeApi.uploadCollectionWithACT(entries, driveId, currentHistory, opts)
+      // The new reference is in the new form: from now on the record holds the list.
+      collection = {
+        collectionPaths: entries.map(e => e.path),
+        collectionIndex: index,
+        collectionError: errorDocument,
+      }
     }
 
-    onRecordUpdate(rec.id, { hash: result.reference, actHistoryRef: result.historyAddress })
+    onRecordUpdate(rec.id, { hash: result.reference, actHistoryRef: result.historyAddress, ...collection })
     rebuilt.push({ name: rec.name, reference: result.reference, historyRef: result.historyAddress, size: rec.size })
   }
 

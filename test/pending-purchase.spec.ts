@@ -1,0 +1,121 @@
+jest.mock('env-paths', () =>
+  jest.fn().mockImplementation(() => ({
+    data: 'test/data/pending-purchase-spec',
+    config: 'test/data/pending-purchase-spec',
+    cache: 'test/data/pending-purchase-spec',
+    log: 'test/data/pending-purchase-spec',
+    temp: 'test/data/pending-purchase-spec',
+  })),
+)
+
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
+
+import {
+  adoptPendingPurchases,
+  isReceiptTimeout,
+  rememberPendingPurchase,
+  type PendingBeeFetch,
+} from '../src/pending-purchase'
+import { isReclaimableBatch } from '../src/reclaimable-registry'
+
+// A drive purchase Bee stops waiting for (504) is mined later and listed as
+// "recovered": it must get its name and records, and never be bought twice.
+
+const DIR = 'test/data/pending-purchase-spec'
+const OLD = 'a'.repeat(64)
+const NEW = 'b'.repeat(64)
+
+function fakeBee(stamps: Record<string, unknown>[]) {
+  const labels: Record<string, string> = {}
+  const fetch: PendingBeeFetch = async (path, init) => {
+    if (init?.method === 'PATCH') {
+      labels[path.slice('/stamps/'.length)] = (JSON.parse(String(init.body)) as { label: string }).label
+
+      return new Response('{}', { status: 200 })
+    }
+
+    return new Response(JSON.stringify({ stamps }), { status: 200 })
+  }
+
+  return { fetch, labels }
+}
+
+function purchases(): { batchId: string; label?: string }[] {
+  return existsSync(`${DIR}/purchases.json`) ? JSON.parse(readFileSync(`${DIR}/purchases.json`, 'utf-8')) : []
+}
+
+beforeEach(() => {
+  rmSync(DIR, { recursive: true, force: true })
+  mkdirSync(DIR, { recursive: true })
+})
+afterAll(() => rmSync(DIR, { recursive: true, force: true }))
+
+test('only a 504 is "still being confirmed"', () => {
+  expect(isReceiptTimeout({ status: 504 })).toBe(true)
+  expect(isReceiptTimeout({ status: 500 })).toBe(false)
+  expect(isReceiptTimeout(new Error('x'))).toBe(false)
+})
+
+test('nothing happens until the batch is listed; then it gets its name and its record', async () => {
+  rememberPendingPurchase({ sentAt: Date.now(), knownIds: [OLD], depth: 22, label: 'Photos', amountPlur: '123' })
+  const before = fakeBee([{ batchID: OLD, depth: 22, label: 'recovered' }])
+
+  expect(await adoptPendingPurchases(before.fetch)).toEqual([])
+  expect(before.labels).toEqual({})
+
+  const after = fakeBee([
+    { batchID: OLD, depth: 22, label: 'recovered' },
+    { batchID: NEW, depth: 22, label: 'recovered' },
+  ])
+
+  expect(await adoptPendingPurchases(after.fetch)).toEqual([NEW])
+  expect(after.labels).toEqual({ [NEW]: 'Photos' })
+  expect(purchases()).toMatchObject([{ batchId: NEW, label: 'Photos', amountPlur: '123' }])
+  // Done: a second pass finds nothing to do.
+  expect(await adoptPendingPurchases(after.fetch)).toEqual([])
+})
+
+test('a batch of another size or with a name of its own is not taken', async () => {
+  rememberPendingPurchase({ sentAt: Date.now(), knownIds: [], depth: 22, label: 'Photos', amountPlur: '1' })
+  const bee = fakeBee([
+    { batchID: OLD, depth: 23, label: 'recovered' },
+    { batchID: NEW, depth: 22, label: 'Music' },
+  ])
+
+  expect(await adoptPendingPurchases(bee.fetch)).toEqual([])
+})
+
+test('a deletable drive is registered when it is taken over', async () => {
+  rememberPendingPurchase({
+    sentAt: Date.now(),
+    knownIds: [],
+    depth: 22,
+    label: 'Scratch',
+    amountPlur: '1',
+    reclaimable: { encrypted: false },
+  })
+  const bee = fakeBee([{ batchID: NEW, depth: 22, label: 'recovered' }])
+
+  expect(await adoptPendingPurchases(bee.fetch)).toEqual([NEW])
+  expect(isReclaimableBatch(NEW)).toBe(true)
+})
+
+test('two purchases of the same size each get their own batch', async () => {
+  rememberPendingPurchase({ sentAt: Date.now(), knownIds: [], depth: 22, label: 'One', amountPlur: '1' })
+  rememberPendingPurchase({ sentAt: Date.now(), knownIds: [], depth: 22, label: 'Two', amountPlur: '1' })
+  const bee = fakeBee([
+    { batchID: OLD, depth: 22, label: 'recovered' },
+    { batchID: NEW, depth: 22, label: 'recovered' },
+  ])
+
+  expect((await adoptPendingPurchases(bee.fetch)).sort()).toEqual([OLD, NEW])
+  expect(Object.values(bee.labels).sort()).toEqual(['One', 'Two'])
+})
+
+test('after an hour the purchase is given up', async () => {
+  rememberPendingPurchase({ sentAt: Date.now() - 61 * 60_000, knownIds: [], depth: 22, amountPlur: '1' })
+  const bee = fakeBee([])
+
+  await adoptPendingPurchases(bee.fetch)
+  expect(JSON.parse(readFileSync(`${DIR}/pending-purchases.json`, 'utf-8'))).toEqual([])
+})

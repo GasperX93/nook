@@ -1,5 +1,5 @@
 import Router from '@koa/router'
-import { Bee } from '@ethersphere/bee-js'
+import { Bee, PublicKey } from '@ethersphere/bee-js'
 import Wallet from 'ethereumjs-wallet'
 import { readFile } from 'fs/promises'
 import { createServer } from 'http'
@@ -69,6 +69,7 @@ import {
 import { getUpdateInfo, installUpdate } from './update-checker'
 import { getDriveUsage } from './drive-usage'
 import { runSystemStampCheck } from './system-stamp'
+import { isReceiptTimeout, listedBatchIds, rememberPendingPurchase } from './pending-purchase'
 import { purchaseCostPlur, recordPurchase } from './purchases'
 import { getWalletActivity } from './wallet-activity'
 import { getStatus } from './status'
@@ -118,6 +119,10 @@ function friendlyBatchCreationError(error: unknown): string {
 
   return 'Failed to create drive. Please try again.'
 }
+
+/** Shown when Bee stopped waiting for a purchase (504): it is still out and usually goes through. */
+const PURCHASE_PENDING_MESSAGE =
+  'The purchase is taking longer than usual to confirm on the network. Don’t buy again — the drive appears here by itself once it is confirmed, usually within a few minutes.'
 
 export function runServer() {
   const app = new Koa()
@@ -550,11 +555,15 @@ export function runServer() {
   })
 
   router.post('/buy-stamp', async context => {
-    const { amount, depth, immutable, label } = context.request.body as {
+    // encrypted / autoExtendMonths: what the dashboard would set once the
+    // purchase answers — used only when Bee stops waiting (pending-purchase.ts).
+    const { amount, depth, immutable, label, encrypted, autoExtendMonths } = context.request.body as {
       amount: string
       depth: number
       immutable: boolean
       label?: string
+      encrypted?: boolean
+      autoExtendMonths?: number
     }
 
     if (!amount || !depth) {
@@ -563,6 +572,9 @@ export function runServer() {
 
       return
     }
+
+    // Taken before the purchase: tells a late-mined batch apart (pending-purchase.ts).
+    const knownIds = await listedBatchIds()
 
     try {
       const batchID = await makeBee().stamp.create(
@@ -581,6 +593,25 @@ export function runServer() {
       context.body = { batchID: batchID.toString() }
     } catch (error) {
       logger.error(error)
+
+      // Even when it can't be tracked, never the "try again" message: that would pay twice.
+      if (isReceiptTimeout(error)) {
+        if (knownIds) {
+          rememberPendingPurchase({
+            sentAt: Date.now(),
+            knownIds,
+            depth,
+            label,
+            amountPlur: purchaseCostPlur(amount, depth),
+            encrypted: Boolean(encrypted),
+            ...(Number(autoExtendMonths) > 0 ? { autoExtendMonths: Number(autoExtendMonths) } : {}),
+          })
+        }
+        context.status = 504
+        context.body = { message: PURCHASE_PENDING_MESSAGE, pending: true }
+
+        return
+      }
       context.status = 500
       context.body = { message: friendlyBatchCreationError(error) }
     }
@@ -594,11 +625,12 @@ export function runServer() {
   // the etherchunk integration (design doc M1).
 
   router.post('/reclaimable', async context => {
-    const { amount, depth, encrypted, label } = context.request.body as {
+    const { amount, depth, encrypted, label, autoExtendMonths } = context.request.body as {
       amount: string
       depth: number
       encrypted?: boolean
       label?: string
+      autoExtendMonths?: number
     }
 
     if (!amount || !depth) {
@@ -614,6 +646,8 @@ export function runServer() {
 
       return
     }
+
+    const knownIds = await listedBatchIds()
 
     try {
       // Always immutable: slot reuse works there (spike-verified) and it
@@ -638,6 +672,24 @@ export function runServer() {
       context.body = { batchID }
     } catch (error) {
       logger.error(error)
+
+      if (isReceiptTimeout(error)) {
+        if (knownIds) {
+          rememberPendingPurchase({
+            sentAt: Date.now(),
+            knownIds,
+            depth,
+            label,
+            amountPlur: purchaseCostPlur(amount, depth),
+            reclaimable: { encrypted: Boolean(encrypted) },
+            ...(Number(autoExtendMonths) > 0 ? { autoExtendMonths: Number(autoExtendMonths) } : {}),
+          })
+        }
+        context.status = 504
+        context.body = { message: PURCHASE_PENDING_MESSAGE, pending: true }
+
+        return
+      }
       context.status = 500
       context.body = { message: friendlyBatchCreationError(error) }
     }
@@ -1031,11 +1083,21 @@ export function runServer() {
 
       if (beePassword) headers.Authorization = `Bearer ${beePassword}`
 
-      // Try /bzz first (files/collections), then /bytes (raw data like metadata)
-      let response = await fetch(`http://127.0.0.1:1633/bzz/${hash}/`, { headers, redirect: 'follow' })
+      // One file inside an encrypted folder (re-publish reads a folder this way).
+      const filePath = typeof context.query.path === 'string' ? context.query.path : ''
+      let response: Response
 
-      if (!response.ok) {
-        response = await fetch(`http://127.0.0.1:1633/bytes/${hash}`, { headers })
+      if (filePath) {
+        const encoded = filePath.split('/').map(encodeURIComponent).join('/')
+
+        response = await fetch(`http://127.0.0.1:1633/bzz/${hash}/${encoded}`, { headers, redirect: 'follow' })
+      } else {
+        // Try /bzz first (files/collections), then /bytes (raw data like metadata)
+        response = await fetch(`http://127.0.0.1:1633/bzz/${hash}/`, { headers, redirect: 'follow' })
+
+        if (!response.ok) {
+          response = await fetch(`http://127.0.0.1:1633/bytes/${hash}`, { headers })
+        }
       }
 
       if (!response.ok) {
@@ -1099,9 +1161,7 @@ export function runServer() {
     const { ref } = context.params
 
     try {
-      const bee = makeBee()
-      const result = await bee.grantee.get(ref)
-      context.body = { grantees: result.grantees.map(String) }
+      context.body = { grantees: await makeActBee().listGrantees(ref) }
     } catch (error) {
       logger.error(error)
       context.status = 500
@@ -1379,10 +1439,45 @@ function makeActBee(): ActBee {
         historyRef: response.headers.get('swarm-act-history-address') ?? result.historyref ?? '',
       }
     },
+    // Not through bee-js: 13.2.0 takes references of 32 or 64 bytes only, and
+    // Bee 2.8.4 answers with an 81-byte list reference (#5744). bee-js would
+    // fail on the answer after Bee had already made the change.
     async patchGrantees(stampId, granteeRef, historyRef, add, revoke) {
-      const result = await makeBee().grantee.patch(stampId, granteeRef, historyRef, { add, revoke })
+      const keys = (list?: string[]) => (list ?? []).map(key => new PublicKey(key).toCompressedHex())
+      const response = await fetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
+        method: 'PATCH',
+        headers: {
+          ...authHeaders(),
+          'Content-Type': 'application/json',
+          'swarm-postage-batch-id': stampId,
+          'swarm-act-history-address': historyRef,
+        },
+        body: JSON.stringify({ add: keys(add), revoke: keys(revoke) }),
+      })
 
-      return { ref: result.ref.toString(), historyRef: result.historyref.toString() }
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '')
+        throw new BeeHttpError(`Update grantees failed: ${response.status} ${errBody}`, response.status)
+      }
+      const result = (await response.json()) as { ref?: string; historyref?: string }
+
+      if (!result.ref || !result.historyref) throw new Error('Bee returned no grantee list or history')
+
+      return { ref: result.ref, historyRef: result.historyref }
+    },
+    async listGrantees(granteeRef) {
+      const response = await fetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
+        headers: authHeaders(),
+      })
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '')
+        throw new BeeHttpError(`Get grantees failed: ${response.status} ${errBody}`, response.status)
+      }
+      const keys = (await response.json()) as string[]
+
+      // The same form bee-js gave the dashboard before.
+      return keys.map(key => new PublicKey(key).toString())
     },
     async uploadActBytes(stampId, data, historyRef) {
       const response = await fetch('http://127.0.0.1:1633/bytes', {

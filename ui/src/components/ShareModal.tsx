@@ -50,7 +50,16 @@ interface ShareModalProps {
   /** Files in the drive — used to build the encrypted metadata for sharing */
   files?: ShareFileEntry[]
   onClose: () => void
-  onUpdate: (data: { granteeRef: string; historyRef: string; granteeCount: number; keyRotated?: boolean }) => void
+  /**
+   * After a key change the parent re-publishes the drive; the promise says
+   * whether the files are under the current key afterwards.
+   */
+  onUpdate: (data: {
+    granteeRef: string
+    historyRef: string
+    granteeCount: number
+    keyRotated?: boolean
+  }) => void | Promise<boolean | void>
   /** True when a revoke rotated the key — existing files need re-publishing. */
   keyRotated?: boolean
   /** Re-publish in progress (owned by the Drive page). */
@@ -468,11 +477,27 @@ export default function ShareModal({
       setNewLabel('')
       setQuery('')
       setLastRemoved(null)
-      onUpdate({
+      // A drive whose key was made before Bee 2.8.4 gets a new key on this
+      // change (the app tells us). Files uploaded before are still under the
+      // old one, so the drive is re-published — and that writes the shared file
+      // list. Wait for it and send the link as it is: building the list here,
+      // from the references this dialog still holds, would put the old ones back.
+      const rotated = Boolean(result.keyRotated)
+      const republish = onUpdate({
         granteeRef: result.ref,
         historyRef: result.historyRef,
         granteeCount: [...grantees, key].filter(g => !isMyKey(g)).length + 1,
+        ...(rotated ? { keyRotated: true } : {}),
       })
+
+      if (rotated && (await republish) !== true) {
+        // Not sent: the link would lead to files they can't open yet.
+        setError(
+          'Access granted, but the drive could not be re-published yet, so they were not notified. Use "Re-publish drive" below, then send the notification.',
+        )
+
+        return
+      }
 
       // Refresh from localStorage so a newly-added contact is matched for the
       // grantee list + the post-grant "Send notification" button.
@@ -490,7 +515,7 @@ export default function ShareModal({
           try {
             // Pass the grant's fresh historyRef so the shared metadata is encrypted
             // against the chain that includes this grantee (the prop is still stale).
-            const fail = await notifyContacts([notifyTarget], result.historyRef)
+            const fail = await notifyContacts([notifyTarget], result.historyRef, rotated)
 
             if (fail) setError(`Access granted, but notification failed: ${fail}`)
           } catch (e) {
@@ -736,7 +761,11 @@ export default function ShareModal({
    * Takes contacts explicitly so callers (grant-time + the bulk button) don't
    * depend on stale derived state. Returns the last error message, or null.
    */
-  async function notifyContacts(targets: NookContact[], historyOverride?: string): Promise<string | null> {
+  async function notifyContacts(
+    targets: NookContact[],
+    historyOverride?: string,
+    linkOnly = false,
+  ): Promise<string | null> {
     if (!signer || targets.length === 0) return null
 
     // The recipient resolves us via our published identity feed to add us back.
@@ -751,7 +780,7 @@ export default function ShareModal({
     targets.forEach(c => sendingIds.current.add(c.id))
     setNotifyStatus(prev => ({ ...prev, ...Object.fromEntries(targets.map(c => [c.id, 'sending' as const])) }))
     try {
-      return await sendToTargets(targets, historyOverride)
+      return await sendToTargets(targets, historyOverride, linkOnly)
     } catch (e) {
       setNotifyStatus(prev => ({ ...prev, ...Object.fromEntries(targets.map(c => [c.id, 'failed' as const])) }))
 
@@ -761,9 +790,16 @@ export default function ShareModal({
     }
   }
 
-  async function sendToTargets(targets: NookContact[], historyOverride?: string): Promise<string | null> {
+  async function sendToTargets(
+    targets: NookContact[],
+    historyOverride?: string,
+    linkOnly = false,
+  ): Promise<string | null> {
     if (!signer) return null
-    const link = await refreshAndBuildLink(historyOverride)
+    // linkOnly: a re-publish has just written the shared file list (see handleGrant).
+    const link = linkOnly ? await driveLinkOnly() : await refreshAndBuildLink(historyOverride)
+
+    if (!link) throw new Error('Drive is not ready to share yet')
     const myAddr = signer.getAddress()
     const fileCount = files?.length ?? 0
     // Subject leads with sender name so a recipient peeking at the feed (eg
@@ -913,7 +949,7 @@ export default function ShareModal({
               </p>
             )}
             <p style={{ color: 'rgb(var(--fg))' }}>
-              Files already on this drive are locked for anyone you add back later, until you re-publish the drive.
+              Files already on this drive stay locked for anyone you add, until you re-publish the drive.
             </p>
             {republishMsg && <p style={{ color: 'rgb(var(--fg-muted))' }}>{republishMsg}</p>}
             <Button onClick={onRepublish} disabled={republishing} size="sm">
