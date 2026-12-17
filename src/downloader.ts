@@ -35,7 +35,7 @@ const platformTable = {
   linux: 'linux',
 }
 
-export const EXPECTED_BEE_VERSION = '2.8.4'
+export const EXPECTED_BEE_VERSION = '2.8.5'
 
 /**
  * SHA-256 of each Bee binary Nook downloads, for EXPECTED_BEE_VERSION. Bee
@@ -48,11 +48,11 @@ export const EXPECTED_BEE_VERSION = '2.8.4'
  * shows (`gh api repos/ethersphere/bee/releases/tags/v<version>`).
  */
 export const BEE_SHA256: Record<string, string> = {
-  'bee-darwin-amd64': '41493c6e2af67d20a93a4b3a3cdf6a1e697aa24ddcb51bb7c59f3f19b0b9ca35',
-  'bee-darwin-arm64': '89c392ce38789ffa430f9181f1abdae68243ecca511a89b6965dc6ab15a33f1d',
-  'bee-linux-amd64': 'c467cde49161edf1bdc5a30ca7ba870b418f82032b1f8a8d0f04ab60fa62ab7e',
-  'bee-linux-arm64': '72d91f7bdea524fbb03ec50696f59b35c284356573148a9bcb8955b9e75888df',
-  'bee-windows-amd64.exe': 'd2cf4054c7dd64193b74b3724c90a7d2ae6f4e41aaf0859a11d332727ed5fb72',
+  'bee-darwin-amd64': 'f41882e0743ca0dbb4977681806c2ceae2e8928e8d38087348cf058c735557f2',
+  'bee-darwin-arm64': '836ba3faf48f3e1b2b49b29afa0a8709eb2e2801354e9c3186c78bde96c5e3af',
+  'bee-linux-amd64': 'a2a5ab6245100e08fdfaa56d2f75a38b07cb286e5ff3d7fd5143775c48e3bedd',
+  'bee-linux-arm64': '63c4fba358a3dac4425e939840069f04d49e086d769e047cb7c00021df0797eb',
+  'bee-windows-amd64.exe': '0c79ad11b82ddde756fb1073dfb0bc3cefe22ee77d36810ee543e42cf41fe02c',
 }
 
 /** The release asset for this system, e.g. `bee-darwin-arm64`; null when unsupported. */

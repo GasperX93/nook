@@ -92,7 +92,7 @@ The app has two main layers:
 
 **Startup sequence** (`index.ts`): migrations → splash → download Bee if needed → API key → claim port 3054 → start Koa server → init Bee config → launch Bee → start funding monitor → start chequebook monitor → setup tray → keep-alive loop.
 
-**Bundled Bee version**: `EXPECTED_BEE_VERSION` in `src/downloader.ts` (currently **2.8.4**). On launch the downloader compares the installed binary's version and force-redownloads on mismatch — existing installs auto-upgrade. The download must match the SHA-256 pinned in `BEE_SHA256` (same file) or it is thrown away — **on every Bee bump replace all checksums** (from the release's `bee_<version>_checksums.txt`, cross-checked with the GitHub asset digests).
+**Bundled Bee version**: `EXPECTED_BEE_VERSION` in `src/downloader.ts` (currently **2.8.5**). On launch the downloader compares the installed binary's version and force-redownloads on mismatch — existing installs auto-upgrade. The download must match the SHA-256 pinned in `BEE_SHA256` (same file) or it is thrown away — **on every Bee bump replace all checksums** (from the release's `bee_<version>_checksums.txt`, cross-checked with the GitHub asset digests).
 
 **Ultra-light / light mode**: New installs start in ultra-light mode (`swap-enable: false`, no `blockchain-rpc-endpoint`). Bee API is available immediately without funds. The funding monitor polls wallet balance every 15s. When xDAI is detected: stop Bee → write `blockchain-rpc-endpoint` and `swap-enable: true` → restart in light mode. Postage sync takes ~2–3 minutes thanks to clean snapshot loading.
 
