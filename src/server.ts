@@ -75,6 +75,7 @@ import { getWalletActivity } from './wallet-activity'
 import { getStatus } from './status'
 import { resetCrashLoop } from './supervisor'
 import { fetchWithTimeout } from './fetch-timeout'
+import { writeFeedUpdate } from './feed-update'
 import { changeDriveData, importDriveData, loadDriveStore, parseOps, type DriveImport } from './drive-data'
 import { changeAccess, driveHead, grantAccess, uploadActMetadata, type ActBee } from './act-head'
 
@@ -1349,23 +1350,9 @@ export function runServer() {
   }
 }
 
-/**
- * Create a Swarm feed update using bee-js (the reference implementation).
- * Returns the permanent feed manifest address (hex, no 0x).
- */
+/** Writes a feed update with the node's key; returns the permanent address (feed-update.ts). */
 async function createFeedUpdate(topicHex: string, referenceHex: string, stampId: string): Promise<string> {
-  const privateKeyHex = await getPrivateKey()
-  const wallet = new ethers.Wallet(privateKeyHex)
-
-  const bee = makeBee()
-
-  // The private key is passed directly; no custom signer needed.
-  const writer = bee.feed.makeWriter(topicHex, privateKeyHex)
-  await writer.uploadReference(stampId, referenceHex)
-
-  const manifest = await bee.feed.createManifest(stampId, topicHex, wallet.address)
-
-  return manifest.toString()
+  return writeFeedUpdate(makeBee(), await getPrivateKey(), topicHex, referenceHex, stampId)
 }
 
 /**
@@ -1439,9 +1426,10 @@ function makeActBee(): ActBee {
         historyRef: response.headers.get('swarm-act-history-address') ?? result.historyref ?? '',
       }
     },
-    // Not through bee-js: its Reference takes 32 or 64 bytes only (14.0.0 too), and
-    // Bee 2.8.4 answers with an 81-byte list reference (#5744). bee-js would
-    // fail on the answer after Bee had already made the change.
+    // Plain fetch, not bee-js: Bee 2.8.4 answers with an 81-byte list reference
+    // (#5744), which Nook keeps and passes on as a plain string. bee-js 14 has
+    // its own type for it (ActReference); before 14 it failed on the answer
+    // after Bee had already made the change.
     async patchGrantees(stampId, granteeRef, historyRef, add, revoke) {
       const keys = (list?: string[]) => (list ?? []).map(key => new PublicKey(key).toCompressedHex())
       const response = await fetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {

@@ -41,7 +41,7 @@ export interface UploadRecord {
   /**
    * Encrypted folder/website: the path of every file in it, and its index and
    * error documents. A re-publish reads the files back by these paths — since
-   * Bee 2.8.4 the folder's own file list is encrypted and has no listing call.
+   * Bee 2.8.4 the folder's own file list is encrypted and Bee has no call that lists it.
    */
   collectionPaths?: string[]
   collectionIndex?: string

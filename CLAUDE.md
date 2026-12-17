@@ -78,6 +78,7 @@ The app has two main layers:
 | `chequebook-monitor.ts` | Auto-funds the chequebook for bandwidth (deposits when balance drops below threshold) |
 | `identity-cache.ts` | Server-side cache for the wallet-derived identity (survives page reloads) |
 | `reclaimable.ts` | Deletable-drive engine (#99): uploads via etherchunk (client-side stamping + slot ledger), delete-frees-space, folders, upload jobs, on-chain expiry checks (#106) |
+| `feed-update.ts` | Writes a feed update through bee-js and returns the feed's permanent address, checked to be 64 hex (`/feed-update`) |
 | `pending-purchase.ts` | Drive purchases Bee stopped waiting for (504 since Bee 2.8.4): remembers them and, once the batch is mined and listed under Bee's `recovered` label, gives it its name, Activity entry and (deletable drives) its registration. The reserve does the same for itself in `system-stamp.ts` |
 | `reclaimable-registry.ts` | Registry of ledger-managed batches + poison guards (refuses Bee-stamped writes to them) |
 | `browser.ts` / `nook-deep-link.ts` | Opens the dashboard in the default browser; `nook://` protocol deep links (contact links) |
@@ -153,7 +154,9 @@ ACT uses the **Bee node's public key** (from `/addresses`) as the sharing key, N
 
 **Revoke rotates the ACT key** (Bee `pkg/accesscontrol`): content uploaded before a revoke stays encrypted under the OLD key, so a re-granted person can't open it until the drive is **re-published** (`ui/src/lib/republish.ts` re-encrypts files under the current key).
 
-**Bee 2.8.4 ACT format (#5744)**: ACT uploads and grantee lists return **81-byte references** (162 hex) and ACT uploads are always chunk-encrypted. bee-js's `Reference` accepts 32/64-byte references only (14.0.0 has a separate ACT type Nook does not use), so every ACT call goes through plain `fetch` (`makeActBee` in `server.ts`, `/act/download`) — never through bee-js. An ACT made before 2.8.4 gets a **new key on its first grantee change, an add too**: `act-head.ts` marks histories made/changed on 2.8.4 (`actNonced`) and reports `keyRotated` for the others, which triggers a re-publish. Re-publish now writes new chunks every time (fresh chunk keys), so it uses drive space again. Encrypted folders keep their file list on the record (`collectionPaths`) — the manifest can't be listed any more.
+**Bee 2.8.4 ACT format (#5744)**: ACT uploads and grantee lists return **81-byte references** (162 hex) and ACT uploads are always chunk-encrypted. bee-js's `Reference` accepts 32/64-byte references only; bee-js 14 adds `ActReference` for the 81-byte form (grantee calls, uploads with `act`, `MantarayNode.unmarshal`). Nook keeps these references as plain strings and makes every ACT call through plain `fetch` (`makeActBee` in `server.ts`, `/act/download`), not through bee-js. An ACT made before 2.8.4 gets a **new key on its first grantee change, an add too**: `act-head.ts` marks histories made/changed on 2.8.4 (`actNonced`) and reports `keyRotated` for the others, which triggers a re-publish. Re-publish now writes new chunks every time (fresh chunk keys), so it uses drive space again. Encrypted folders keep their file list on the record (`collectionPaths`) and re-publish reads files back by path; listing such a manifest through bee-js 14 is documented upstream but untested in Nook.
+
+**bee-js 14**: `feed.createManifest` returns an upload result, not the reference — the permanent address is `result.reference` (`src/feed-update.ts`, which also checks it is 64 hex).
 
 **Shared/encrypted content uploads are direct** (`swarm-deferred-upload: false`) — deferred uploads left chunks on the local light node and recipients got 404s. This applies to ACT file/collection uploads, metadata, and the feed wrapper.
 

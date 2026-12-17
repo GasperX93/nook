@@ -17,8 +17,10 @@
  * the feed get references they can decrypt.
  *
  * Which files a folder holds: one uploaded on Bee 2.8.4 or later carries the
- * list on its record (`collectionPaths`) — its reference is 81 bytes and its
- * manifest is encrypted, which bee-js's Reference and manifest reader don't take. An older folder has
+ * list on its record (`collectionPaths`), and its files are read back by path.
+ * Its reference is 81 bytes and its manifest is encrypted; bee-js 14 documents
+ * `MantarayNode.unmarshal` for such a reference, but that route is untested
+ * here, so the saved list is what re-publish relies on. An older folder has
  * no list on its record; its manifest is read through bee-js as before.
  */
 import { Bee, MantarayNode } from '@ethersphere/bee-js'
