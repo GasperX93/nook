@@ -13,7 +13,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import {
   adoptPendingPurchases,
   isReceiptTimeout,
+  purchaseOutcome,
   rememberPendingPurchase,
+  trackPurchase,
   type PendingBeeFetch,
 } from '../src/pending-purchase'
 import { isReclaimableBatch } from '../src/reclaimable-registry'
@@ -118,4 +120,96 @@ test('after an hour the purchase is given up', async () => {
 
   await adoptPendingPurchases(bee.fetch)
   expect(JSON.parse(readFileSync(`${DIR}/pending-purchases.json`, 'utf-8'))).toEqual([])
+})
+
+// ── Written down BEFORE sending (2.8.5 test, 2026-12-19: Bee was stopped in the
+// middle of buying a deletable drive; it came back as "recovered", not deletable).
+
+function pendingOnDisk(): unknown[] {
+  return existsSync(`${DIR}/pending-purchases.json`)
+    ? JSON.parse(readFileSync(`${DIR}/pending-purchases.json`, 'utf-8'))
+    : []
+}
+
+const PURCHASE = { knownIds: [OLD], depth: 22, label: 'Photos', amountPlur: '123' }
+
+test('what Bee refuses can not be mined; anything else may be', () => {
+  expect(purchaseOutcome({ status: 400 })).toBe('refused')
+  expect(purchaseOutcome({ status: 402 })).toBe('refused')
+  expect(purchaseOutcome(new Error('fetch failed: connect ECONNREFUSED 127.0.0.1:1633'))).toBe('refused')
+  expect(purchaseOutcome({ status: 504 })).toBe('unknown')
+  expect(purchaseOutcome({ status: 500 })).toBe('unknown')
+  expect(purchaseOutcome(new Error('fetch failed: other side closed'))).toBe('unknown')
+})
+
+test('the purchase is on disk while it is being sent, and gone once Bee answers', async () => {
+  let during: unknown[] = []
+  const result = await trackPurchase(PURCHASE, async () => {
+    during = pendingOnDisk()
+
+    return NEW
+  })
+
+  expect(during).toHaveLength(1)
+  expect(result).toBe(NEW)
+  expect(pendingOnDisk()).toHaveLength(0)
+})
+
+test('a refused purchase leaves nothing behind', async () => {
+  await expect(trackPurchase(PURCHASE, async () => Promise.reject({ status: 400 }))).rejects.toEqual({ status: 400 })
+  expect(pendingOnDisk()).toHaveLength(0)
+})
+
+test('a purchase cut off before Bee answers is taken over when it is mined — as a deletable drive', async () => {
+  await expect(
+    trackPurchase({ ...PURCHASE, label: 'Trips', reclaimable: { encrypted: false } }, async () =>
+      Promise.reject(new Error('fetch failed: other side closed')),
+    ),
+  ).rejects.toThrow('other side closed')
+  expect(pendingOnDisk()).toHaveLength(1)
+
+  const bee = fakeBee([
+    { batchID: OLD, depth: 22, label: 'Old' },
+    { batchID: NEW, depth: 22, label: 'recovered' },
+  ])
+
+  expect(await adoptPendingPurchases(bee.fetch)).toEqual([NEW])
+  expect(bee.labels[NEW]).toBe('Trips')
+  expect(isReclaimableBatch(NEW)).toBe(true)
+  expect(pendingOnDisk()).toHaveLength(0)
+})
+
+test('a purchase still waiting for its own answer is not taken over by the watcher', async () => {
+  const bee = fakeBee([{ batchID: NEW, depth: 22, label: 'recovered' }])
+  let adoptedMeanwhile: string[] = ['unset']
+
+  await trackPurchase(PURCHASE, async () => {
+    adoptedMeanwhile = await adoptPendingPurchases(bee.fetch)
+
+    return NEW
+  })
+
+  expect(adoptedMeanwhile).toEqual([])
+  expect(bee.labels[NEW]).toBeUndefined()
+  expect(purchases()).toHaveLength(0)
+})
+
+test('a purchase noted while the watcher is asking Bee is not lost', async () => {
+  rememberPendingPurchase({ sentAt: Date.now(), knownIds: [OLD], depth: 22, label: 'First', amountPlur: '1' })
+  const bee = fakeBee([{ batchID: NEW, depth: 22, label: 'recovered' }])
+  const slow: PendingBeeFetch = async (path, init) => {
+    if (!init?.method) {
+      rememberPendingPurchase({ sentAt: Date.now(), knownIds: [OLD, NEW], depth: 20, label: 'Second', amountPlur: '2' })
+    }
+
+    return bee.fetch(path, init)
+  }
+
+  expect(await adoptPendingPurchases(slow)).toEqual([NEW])
+  expect(pendingOnDisk()).toEqual([expect.objectContaining({ label: 'Second' })])
+})
+
+test('when Bee can not list its batches the purchase is sent without a note', async () => {
+  expect(await trackPurchase({ ...PURCHASE, knownIds: null }, async () => NEW)).toBe(NEW)
+  expect(pendingOnDisk()).toHaveLength(0)
 })

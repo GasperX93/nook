@@ -53,6 +53,8 @@ function makeBee(overrides: {
   lag?: number
   bzz?: string
   buyStatus?: number
+  /** The purchase request is cut off: no answer at all. */
+  buyCutOff?: boolean
   labelStatus?: number
 }) {
   const buys: { path: string; headers: Record<string, string> }[] = []
@@ -86,6 +88,8 @@ function makeBee(overrides: {
 
     if (path.startsWith('/stamps') && init?.method === 'POST') {
       buys.push({ path, headers: (init.headers ?? {}) as Record<string, string> })
+
+      if (overrides.buyCutOff) throw new Error('fetch failed: other side closed')
 
       if (overrides.buyStatus) return new Response('{}', { status: overrides.buyStatus })
 
@@ -388,6 +392,19 @@ describe('replacing the reserve (0.7.2)', () => {
     expect(await runSystemStampCheck(bee.fetch)).toBe('bought')
     expect(bee.labels).toEqual([{ path: `/stamps/${BATCH}`, label: SYSTEM_STAMP_LABEL }])
     expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.buys).toHaveLength(1)
+  })
+
+  it('a purchase cut off before Bee answers is not bought again, and is taken over when it is mined', async () => {
+    const bee = makeBee({ buyCutOff: true })
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('failed')
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.buys).toHaveLength(1)
+
+    bee.listBought({ label: 'recovered' })
+    expect(await runSystemStampCheck(bee.fetch)).toBe('bought')
+    expect(bee.labels).toEqual([{ path: `/stamps/${BATCH}`, label: SYSTEM_STAMP_LABEL }])
     expect(bee.buys).toHaveLength(1)
   })
 

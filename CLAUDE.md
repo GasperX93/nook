@@ -79,7 +79,7 @@ The app has two main layers:
 | `identity-cache.ts` | Server-side cache for the wallet-derived identity (survives page reloads) |
 | `reclaimable.ts` | Deletable-drive engine (#99): uploads via etherchunk (client-side stamping + slot ledger), delete-frees-space, folders, upload jobs, on-chain expiry checks (#106) |
 | `feed-update.ts` | Writes a feed update through bee-js and returns the feed's permanent address, checked to be 64 hex (`/feed-update`) |
-| `pending-purchase.ts` | Drive purchases Bee stopped waiting for (504 since Bee 2.8.4): remembers them and, once the batch is mined and listed under Bee's `recovered` label, gives it its name, Activity entry and (deletable drives) its registration. The reserve does the same for itself in `system-stamp.ts` |
+| `pending-purchase.ts` | Drive purchases whose answer never came (Bee's 504 since 2.8.4, or a request cut off by a stop/crash/sleep): every purchase is noted on disk BEFORE it is sent (`trackPurchase`) and crossed out when Bee answers; a leftover one is matched to the batch Bee later lists under its `recovered` label and gets its name, Activity entry and (deletable drives) its registration. The reserve does the same for itself in `system-stamp.ts` |
 | `reclaimable-registry.ts` | Registry of ledger-managed batches + poison guards (refuses Bee-stamped writes to them) |
 | `browser.ts` / `nook-deep-link.ts` | Opens the dashboard in the default browser; `nook://` protocol deep links (contact links) |
 | `status.ts` | `/status` endpoint — exposes `mode` (ultra-light/light), `assetsReady` |

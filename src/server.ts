@@ -69,7 +69,7 @@ import {
 import { getUpdateInfo, installUpdate } from './update-checker'
 import { getDriveUsage } from './drive-usage'
 import { runSystemStampCheck } from './system-stamp'
-import { isReceiptTimeout, listedBatchIds, rememberPendingPurchase } from './pending-purchase'
+import { isReceiptTimeout, listedBatchIds, purchaseOutcome, trackPurchase } from './pending-purchase'
 import { purchaseCostPlur, recordPurchase } from './purchases'
 import { getWalletActivity } from './wallet-activity'
 import { getStatus } from './status'
@@ -119,6 +119,33 @@ function friendlyBatchCreationError(error: unknown): string {
   }
 
   return 'Failed to create drive. Please try again.'
+}
+
+/** Shown when a purchase was cut off before Bee answered (Bee stopped, connection lost): its fate is open. */
+const PURCHASE_INTERRUPTED_MESSAGE =
+  'The connection to your node was lost during the purchase. Don’t buy again yet — if the payment went through, the drive appears here by itself within a few minutes. Check your balance on the Wallet page before trying again.'
+
+/**
+ * The answer for a purchase that threw. Never "try again" while the payment
+ * may still go through — that would pay twice.
+ */
+function answerFailedPurchase(context: Koa.Context, error: unknown): void {
+  if (isReceiptTimeout(error)) {
+    context.status = 504
+    context.body = { message: PURCHASE_PENDING_MESSAGE, pending: true }
+
+    return
+  }
+
+  // No answer at all, and Bee had been reached: sent or not, we can't know.
+  if (purchaseOutcome(error) === 'unknown' && typeof (error as { status?: number } | null)?.status !== 'number') {
+    context.status = 504
+    context.body = { message: PURCHASE_INTERRUPTED_MESSAGE, pending: true }
+
+    return
+  }
+  context.status = 500
+  context.body = { message: friendlyBatchCreationError(error) }
 }
 
 /** Shown when Bee stopped waiting for a purchase (504): it is still out and usually goes through. */
@@ -578,11 +605,23 @@ export function runServer() {
     const knownIds = await listedBatchIds()
 
     try {
-      const batchID = await makeBee().stamp.create(
-        amount,
-        depth,
-        { immutableFlag: Boolean(immutable), label },
-        { headers: { 'Gas-Limit': BATCH_CREATE_GAS_LIMIT } },
+      // Noted before it is sent: a purchase cut off mid-way still gets its name.
+      const batchID = await trackPurchase(
+        {
+          knownIds,
+          depth,
+          label,
+          amountPlur: purchaseCostPlur(amount, depth),
+          encrypted: Boolean(encrypted),
+          ...(Number(autoExtendMonths) > 0 ? { autoExtendMonths: Number(autoExtendMonths) } : {}),
+        },
+        async () =>
+          makeBee().stamp.create(
+            amount,
+            depth,
+            { immutableFlag: Boolean(immutable), label },
+            { headers: { 'Gas-Limit': BATCH_CREATE_GAS_LIMIT } },
+          ),
       )
 
       recordPurchase({
@@ -594,27 +633,7 @@ export function runServer() {
       context.body = { batchID: batchID.toString() }
     } catch (error) {
       logger.error(error)
-
-      // Even when it can't be tracked, never the "try again" message: that would pay twice.
-      if (isReceiptTimeout(error)) {
-        if (knownIds) {
-          rememberPendingPurchase({
-            sentAt: Date.now(),
-            knownIds,
-            depth,
-            label,
-            amountPlur: purchaseCostPlur(amount, depth),
-            encrypted: Boolean(encrypted),
-            ...(Number(autoExtendMonths) > 0 ? { autoExtendMonths: Number(autoExtendMonths) } : {}),
-          })
-        }
-        context.status = 504
-        context.body = { message: PURCHASE_PENDING_MESSAGE, pending: true }
-
-        return
-      }
-      context.status = 500
-      context.body = { message: friendlyBatchCreationError(error) }
+      answerFailedPurchase(context, error)
     }
   })
 
@@ -654,11 +673,22 @@ export function runServer() {
       // Always immutable: slot reuse works there (spike-verified) and it
       // matches the default drive type everywhere else in Nook.
       const batchID = (
-        await makeBee().stamp.create(
-          amount,
-          depth,
-          { immutableFlag: true, label },
-          { headers: { 'Gas-Limit': BATCH_CREATE_GAS_LIMIT } },
+        await trackPurchase(
+          {
+            knownIds,
+            depth,
+            label,
+            amountPlur: purchaseCostPlur(amount, depth),
+            reclaimable: { encrypted: Boolean(encrypted) },
+            ...(Number(autoExtendMonths) > 0 ? { autoExtendMonths: Number(autoExtendMonths) } : {}),
+          },
+          async () =>
+            makeBee().stamp.create(
+              amount,
+              depth,
+              { immutableFlag: true, label },
+              { headers: { 'Gas-Limit': BATCH_CREATE_GAS_LIMIT } },
+            ),
         )
       ).toString()
 
@@ -673,26 +703,7 @@ export function runServer() {
       context.body = { batchID }
     } catch (error) {
       logger.error(error)
-
-      if (isReceiptTimeout(error)) {
-        if (knownIds) {
-          rememberPendingPurchase({
-            sentAt: Date.now(),
-            knownIds,
-            depth,
-            label,
-            amountPlur: purchaseCostPlur(amount, depth),
-            reclaimable: { encrypted: Boolean(encrypted) },
-            ...(Number(autoExtendMonths) > 0 ? { autoExtendMonths: Number(autoExtendMonths) } : {}),
-          })
-        }
-        context.status = 504
-        context.body = { message: PURCHASE_PENDING_MESSAGE, pending: true }
-
-        return
-      }
-      context.status = 500
-      context.body = { message: friendlyBatchCreationError(error) }
+      answerFailedPurchase(context, error)
     }
   })
 

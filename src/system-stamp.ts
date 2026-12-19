@@ -52,6 +52,8 @@ export const RETIRED_SYSTEM_STAMP_LABEL = 'nook-system-retired'
 const WALLET_FLOOR_PLUR = BigInt('5000000000000000') // 0.5 BZZ
 
 const CHECK_INTERVAL_MS = 60_000
+/** A purchase of unknown fate is looked for this long; after that a batch named `recovered` is not taken as the reserve. */
+const PENDING_BUY_GIVE_UP_MS = 60 * 60_000
 
 /** First check once Bee has had time to come up and (maybe) sync postage. */
 const INITIAL_DELAY_MS = 2 * 60_000
@@ -271,7 +273,7 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
 
     // A purchase Bee gave up waiting for has been mined after all: Bee lists
     // it without our label. Take it as the reserve instead of buying another.
-    if (state.pendingBuy) {
+    if (state.pendingBuy && Date.now() - state.pendingBuy.sentAt < PENDING_BUY_GIVE_UP_MS) {
       const known = new Set(state.pendingBuy.knownIds)
       const late = (stamps ?? []).find(
         s => s.label === BEE_RECOVERED_LABEL && s.depth === SYSTEM_STAMP_DEPTH && !known.has(s.batchID),
@@ -359,8 +361,17 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
       return 'skipped'
     }
 
-    // Written down BEFORE sending: a restart mid-purchase must not buy again.
-    writeState({ buySentAt: Date.now() })
+    // Written down BEFORE sending: a restart mid-purchase must not buy again,
+    // and a purchase cut off before Bee answers (Bee stopped, a crash) comes
+    // back from the chain without our label — what was listed now tells it apart.
+    writeState({
+      buySentAt: Date.now(),
+      pendingBuy: {
+        sentAt: Date.now(),
+        knownIds: (stamps ?? []).map(s => s.batchID),
+        amountPerChunk: amountPerChunk.toString(),
+      },
+    })
 
     // Chain transaction — generous timeout, mined before Bee responds.
     let buyRes: Response
@@ -381,22 +392,14 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
 
     if (buyRes.status === 504) {
       // Bee 2.8.4 stops waiting after 120 s and answers 504; the transaction
-      // may still be mined. Like no answer: buySentAt stays. The batch would
-      // come back without our label, so remember what was listed before.
-      writeState({
-        pendingBuy: {
-          sentAt: Date.now(),
-          knownIds: (stamps ?? []).map(s => s.batchID),
-          amountPerChunk: amountPerChunk.toString(),
-        },
-      })
+      // may still be mined. Like no answer: buySentAt and pendingBuy stay.
       recordBuyFailure(failures, '504', state.buyStoppedNotified)
 
       return 'failed'
     }
 
     if (!buyRes.ok) {
-      writeState({ buySentAt: undefined })
+      writeState({ buySentAt: undefined, pendingBuy: undefined })
       recordBuyFailure(failures, String(buyRes.status), state.buyStoppedNotified)
 
       return 'failed'
