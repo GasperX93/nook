@@ -1033,6 +1033,10 @@ export default function ShareModal({
           <p className="text-[11px] mt-2" style={{ color: 'rgb(var(--fg-muted))' }}>
             A contact, a Nook address or a contact link. They get the drive in Messages right away.
           </p>
+          {/* Bee 2.8.4 changed the encrypted format (#5744): an older Nook can't read a drive shared from this one. */}
+          <p className="text-[11px] mt-1" style={{ color: 'rgb(var(--fg-muted))' }}>
+            People you share with need Nook 0.7.8 or newer to open this drive.
+          </p>
         </div>
 
         {error && (
