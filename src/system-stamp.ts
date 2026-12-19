@@ -52,7 +52,7 @@ export const RETIRED_SYSTEM_STAMP_LABEL = 'nook-system-retired'
 const WALLET_FLOOR_PLUR = BigInt('5000000000000000') // 0.5 BZZ
 
 const CHECK_INTERVAL_MS = 60_000
-/** A purchase of unknown fate is looked for this long; after that a batch named `recovered` is not taken as the reserve. */
+/** Once a reserve works, a note of an unanswered purchase older than this is dropped. */
 const PENDING_BUY_GIVE_UP_MS = 60 * 60_000
 
 /** First check once Bee has had time to come up and (maybe) sync postage. */
@@ -264,6 +264,12 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
 
       if (keep.batchID === state.boughtBatchId && !state.boughtListed) writeState({ boughtListed: true })
 
+      // A reserve works, so an old note of an unanswered purchase is moot:
+      // dropped, so it can't claim someone else's `recovered` batch later.
+      if (state.pendingBuy && Date.now() - state.pendingBuy.sentAt >= PENDING_BUY_GIVE_UP_MS) {
+        writeState({ pendingBuy: undefined })
+      }
+
       for (const old of labelled) {
         if (old.batchID !== keep.batchID) await retireReserve(old, beeFetch)
       }
@@ -273,7 +279,7 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
 
     // A purchase Bee gave up waiting for has been mined after all: Bee lists
     // it without our label. Take it as the reserve instead of buying another.
-    if (state.pendingBuy && Date.now() - state.pendingBuy.sentAt < PENDING_BUY_GIVE_UP_MS) {
+    if (state.pendingBuy) {
       const known = new Set(state.pendingBuy.knownIds)
       const late = (stamps ?? []).find(
         s => s.label === BEE_RECOVERED_LABEL && s.depth === SYSTEM_STAMP_DEPTH && !known.has(s.batchID),

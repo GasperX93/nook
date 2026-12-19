@@ -121,6 +121,29 @@ function friendlyBatchCreationError(error: unknown): string {
   return 'Failed to create drive. Please try again.'
 }
 
+/** Same limits as bee-js's own wait (modules/stamp.js waitForUsable). */
+const USABLE_WAIT_MS = 240_000
+const USABLE_POLL_MS = 3_000
+
+/**
+ * The wait bee-js used to do inside `stamp.create`, now after the purchase is
+ * recorded. The drive is bought either way: if it isn't usable in time the
+ * route still answers with it, and the dashboard shows it as confirming.
+ */
+async function waitUntilUsable(batchId: string): Promise<void> {
+  const bee = makeBee()
+
+  for (let waited = 0; waited < USABLE_WAIT_MS; waited += USABLE_POLL_MS) {
+    try {
+      if ((await bee.stamp.get(batchId)).usable) return
+    } catch {
+      // Not listed yet, or Bee is busy — keep asking.
+    }
+    await new Promise(resolve => setTimeout(resolve, USABLE_POLL_MS))
+  }
+  logger.info(`drive ${batchId.slice(0, 8)} is bought but not usable yet`)
+}
+
 /** Shown when a purchase was cut off before Bee answered (Bee stopped, connection lost): its fate is open. */
 const PURCHASE_INTERRUPTED_MESSAGE =
   'The connection to your node was lost during the purchase. Don’t buy again yet — if the payment went through, the drive appears here by itself within a few minutes. Check your balance on the Wallet page before trying again.'
@@ -137,7 +160,7 @@ function answerFailedPurchase(context: Koa.Context, error: unknown): void {
     return
   }
 
-  // No answer at all, and Bee had been reached: sent or not, we can't know.
+  // The request was cut off with no answer: sent or not, we can't know.
   if (purchaseOutcome(error) === 'unknown' && typeof (error as { status?: number } | null)?.status !== 'number') {
     context.status = 504
     context.body = { message: PURCHASE_INTERRUPTED_MESSAGE, pending: true }
@@ -615,11 +638,13 @@ export function runServer() {
           encrypted: Boolean(encrypted),
           ...(Number(autoExtendMonths) > 0 ? { autoExtendMonths: Number(autoExtendMonths) } : {}),
         },
+        // Not waiting for "usable" inside the purchase: Bee's answer is recorded
+        // the moment it comes, and the wait follows.
         async () =>
           makeBee().stamp.create(
             amount,
             depth,
-            { immutableFlag: Boolean(immutable), label },
+            { immutableFlag: Boolean(immutable), label, waitForUsable: false },
             { headers: { 'Gas-Limit': BATCH_CREATE_GAS_LIMIT } },
           ),
       )
@@ -630,6 +655,7 @@ export function runServer() {
         label,
         amountPlur: purchaseCostPlur(amount, depth),
       })
+      await waitUntilUsable(batchID.toString())
       context.body = { batchID: batchID.toString() }
     } catch (error) {
       logger.error(error)
@@ -686,7 +712,7 @@ export function runServer() {
             makeBee().stamp.create(
               amount,
               depth,
-              { immutableFlag: true, label },
+              { immutableFlag: true, label, waitForUsable: false },
               { headers: { 'Gas-Limit': BATCH_CREATE_GAS_LIMIT } },
             ),
         )
@@ -700,6 +726,7 @@ export function runServer() {
         label,
         createdAt: new Date().toISOString(),
       })
+      await waitUntilUsable(batchID)
       context.body = { batchID }
     } catch (error) {
       logger.error(error)

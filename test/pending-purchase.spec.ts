@@ -36,6 +36,9 @@ function fakeBee(stamps: Record<string, unknown>[]) {
       return new Response('{}', { status: 200 })
     }
 
+    // Bee has read the chain up to now, unless a test says otherwise.
+    if (path === '/chainstate') return new Response(JSON.stringify({ chainTip: 100, block: 100 }), { status: 200 })
+
     return new Response(JSON.stringify({ stamps }), { status: 200 })
   }
 
@@ -114,7 +117,7 @@ test('two purchases of the same size each get their own batch', async () => {
   expect(Object.values(bee.labels).sort()).toEqual(['One', 'Two'])
 })
 
-test('after an hour the purchase is given up', async () => {
+test('after an hour the purchase is given up, once Bee has read the chain up to now', async () => {
   rememberPendingPurchase({ sentAt: Date.now() - 61 * 60_000, knownIds: [], depth: 22, amountPlur: '1' })
   const bee = fakeBee([])
 
@@ -133,13 +136,20 @@ function pendingOnDisk(): unknown[] {
 
 const PURCHASE = { knownIds: [OLD], depth: 22, label: 'Photos', amountPlur: '123' }
 
+/** What bee-js throws when a request gets no answer: a BeeResponseError without a status. */
+function cutOff(message: string): Error {
+  return Object.assign(new Error(message), { name: 'BeeResponseError' })
+}
+
 test('what Bee refuses can not be mined; anything else may be', () => {
   expect(purchaseOutcome({ status: 400 })).toBe('refused')
   expect(purchaseOutcome({ status: 402 })).toBe('refused')
-  expect(purchaseOutcome(new Error('fetch failed: connect ECONNREFUSED 127.0.0.1:1633'))).toBe('refused')
+  expect(purchaseOutcome(cutOff('fetch failed: connect ECONNREFUSED 127.0.0.1:1633'))).toBe('refused')
+  // bee-js turning down the arguments: no request was made.
+  expect(purchaseOutcome(new Error('amount must be positive'))).toBe('refused')
   expect(purchaseOutcome({ status: 504 })).toBe('unknown')
   expect(purchaseOutcome({ status: 500 })).toBe('unknown')
-  expect(purchaseOutcome(new Error('fetch failed: other side closed'))).toBe('unknown')
+  expect(purchaseOutcome(cutOff('fetch failed: other side closed'))).toBe('unknown')
 })
 
 test('the purchase is on disk while it is being sent, and gone once Bee answers', async () => {
@@ -163,7 +173,7 @@ test('a refused purchase leaves nothing behind', async () => {
 test('a purchase cut off before Bee answers is taken over when it is mined — as a deletable drive', async () => {
   await expect(
     trackPurchase({ ...PURCHASE, label: 'Trips', reclaimable: { encrypted: false } }, async () =>
-      Promise.reject(new Error('fetch failed: other side closed')),
+      Promise.reject(cutOff('fetch failed: other side closed')),
     ),
   ).rejects.toThrow('other side closed')
   expect(pendingOnDisk()).toHaveLength(1)
@@ -212,4 +222,50 @@ test('a purchase noted while the watcher is asking Bee is not lost', async () =>
 test('when Bee can not list its batches the purchase is sent without a note', async () => {
   expect(await trackPurchase({ ...PURCHASE, knownIds: null }, async () => NEW)).toBe(NEW)
   expect(pendingOnDisk()).toHaveLength(0)
+})
+
+test('a note is not given up while Bee is still catching up with the chain', async () => {
+  // Sent two hours ago; the computer slept. Bee starts, lists nothing new yet.
+  rememberPendingPurchase({
+    sentAt: Date.now() - 2 * 60 * 60_000,
+    knownIds: [OLD],
+    depth: 22,
+    label: 'Photos',
+    amountPlur: '1',
+  })
+  const stamps: Record<string, unknown>[] = [{ batchID: OLD, depth: 22, label: 'Old' }]
+  let chain = { chainTip: 1000, block: 200 }
+  const bee = fakeBee(stamps)
+  const fetch: PendingBeeFetch = async (path, init) =>
+    path === '/chainstate' ? new Response(JSON.stringify(chain), { status: 200 }) : bee.fetch(path, init)
+
+  expect(await adoptPendingPurchases(fetch)).toEqual([])
+  expect(pendingOnDisk()).toHaveLength(1)
+
+  // Caught up, and the batch is there.
+  chain = { chainTip: 1000, block: 999 }
+  stamps.push({ batchID: NEW, depth: 22, label: 'recovered' })
+  expect(await adoptPendingPurchases(fetch)).toEqual([NEW])
+  expect(bee.labels[NEW]).toBe('Photos')
+})
+
+test('an old note never takes the batch of a later purchase that was answered', async () => {
+  // An earlier purchase of unknown fate that in fact never went out.
+  rememberPendingPurchase({ sentAt: Date.now() - 60_000, knownIds: [OLD], depth: 22, label: 'Lost', amountPlur: '1' })
+  await trackPurchase({ ...PURCHASE, label: 'Second' }, async () => NEW)
+
+  // Bee lists the answered purchase's batch; were it ever labelled "recovered", the old note must still pass.
+  const bee = fakeBee([{ batchID: NEW, depth: 22, label: 'recovered' }])
+
+  expect(await adoptPendingPurchases(bee.fetch)).toEqual([])
+  expect(bee.labels[NEW]).toBeUndefined()
+})
+
+test('of two notes that could claim one batch, the newer gets it', async () => {
+  rememberPendingPurchase({ sentAt: Date.now() - 120_000, knownIds: [OLD], depth: 22, label: 'Older', amountPlur: '1' })
+  rememberPendingPurchase({ sentAt: Date.now() - 60_000, knownIds: [OLD], depth: 22, label: 'Newer', amountPlur: '1' })
+  const bee = fakeBee([{ batchID: NEW, depth: 22, label: 'recovered' }])
+
+  expect(await adoptPendingPurchases(bee.fetch)).toEqual([NEW])
+  expect(bee.labels[NEW]).toBe('Newer')
 })

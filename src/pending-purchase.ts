@@ -32,8 +32,14 @@ import { registerReclaimableBatch } from './reclaimable-registry'
 
 const STATE_FILE = 'pending-purchases.json'
 const CHECK_INTERVAL_MS = 5_000
-/** After this long the transaction is taken as lost; the user buys again by hand. */
+/**
+ * After this long the transaction is taken as lost — but only once Bee has
+ * read the chain up to now (the computer may have slept, Bee may have been
+ * off): until then a missing batch says nothing.
+ */
 const GIVE_UP_MS = 60 * 60_000
+/** Same trust limit as the reserve (system-stamp.ts TRUSTED_CHAIN_LAG_BLOCKS). */
+const CHAIN_LAG_BLOCKS = 120
 /** The label Bee gives a batch it learns about from the chain. */
 export const BEE_RECOVERED_LABEL = 'recovered'
 
@@ -116,22 +122,31 @@ export function rememberPendingPurchase(purchase: PendingPurchase): void {
   save([...load(), purchase])
 }
 
-/** Purchases this process is still waiting on: theirs is the request's own answer, not the watcher's. */
-const open = new Set<string>()
+/**
+ * Purchases this process is still waiting on, with their size. Theirs is the
+ * request's own answer: until it comes the watcher takes over nothing of that
+ * size, so it can't hand the batch of a purchase in progress to an older note.
+ */
+const open = new Map<string, number>()
 
 /**
- * How a purchase that threw ended. `refused`: Bee said no before anything was
- * sent, or was never reached — nothing can be mined. `unknown`: it may still
- * go through (504, a server error, a connection lost mid-request).
+ * How a purchase that threw ended. `unknown`: the payment may have been sent
+ * and may still go through — Bee stopped waiting (504), failed after it had
+ * started (5xx: pkg/api/postage.go answers 500 for every error it has no name
+ * for, a lost RPC connection after the broadcast among them), or the request
+ * was cut off with no answer. `refused`: nothing was sent — Bee said no (4xx:
+ * out of funds, invalid depth), was not reachable, or bee-js rejected the
+ * arguments before making a request.
  */
 export function purchaseOutcome(error: unknown): 'refused' | 'unknown' {
-  const status = (error as { status?: number } | null)?.status
+  const { status, name, message } = (error ?? {}) as { status?: number; name?: string; message?: string }
 
-  if (typeof status === 'number') return status >= 400 && status < 500 ? 'refused' : 'unknown'
+  if (typeof status === 'number') return status >= 500 ? 'unknown' : 'refused'
 
-  return String((error as { message?: string } | null)?.message ?? error).includes('ECONNREFUSED')
-    ? 'refused'
-    : 'unknown'
+  // bee-js wraps a failed request (no answer) in a status-less BeeResponseError.
+  if (name !== 'BeeResponseError') return 'refused'
+
+  return String(message).includes('ECONNREFUSED') ? 'refused' : 'unknown'
 }
 
 export type TrackedPurchase = Omit<PendingPurchase, 'id' | 'sentAt' | 'knownIds'> & {
@@ -141,10 +156,11 @@ export type TrackedPurchase = Omit<PendingPurchase, 'id' | 'sentAt' | 'knownIds'
 
 /**
  * Sends a purchase with a note of it on disk for as long as its fate is open.
- * The note is removed when `send` resolves or Bee refuses; it stays when the
- * fate is unknown, and when this process dies before the answer.
+ * `send` resolves with the new batch's id. The note is removed when it does,
+ * or when Bee refuses; it stays when the fate is unknown, and when this
+ * process dies before the answer.
  */
-export async function trackPurchase<T>(
+export async function trackPurchase<T extends { toString(): string }>(
   purchase: TrackedPurchase,
   send: () => Promise<T>,
   now = Date.now(),
@@ -154,17 +170,17 @@ export async function trackPurchase<T>(
   if (!knownIds) return send()
   const id = `${now}-${Math.random().toString(36).slice(2, 10)}`
 
-  open.add(id)
+  open.set(id, purchase.depth)
   rememberPendingPurchase({ ...rest, knownIds, id, sentAt: now })
   try {
     const result = await send()
 
-    forget(id)
+    settle(id, result.toString().toLowerCase())
 
     return result
   } catch (error) {
     if (purchaseOutcome(error) === 'refused') {
-      forget(id)
+      settle(id)
     } else {
       logger.info(`pending-purchase: no clear answer for a depth-${purchase.depth} purchase — watching for it`)
     }
@@ -178,8 +194,31 @@ function entryKey(p: PendingPurchase): string {
   return p.id ?? `at-${p.sentAt}-${p.depth}-${p.label ?? ''}`
 }
 
-function forget(id: string): void {
-  save(load().filter(p => p.id !== id))
+/**
+ * Crosses out an answered purchase. Its batch, when there is one, is added to
+ * what every other note already knows: an older note of unknown fate must
+ * never take this batch for its own.
+ */
+function settle(id: string, batchId?: string): void {
+  save(
+    load()
+      .filter(p => p.id !== id)
+      .map(p => (batchId && !p.knownIds.includes(batchId) ? { ...p, knownIds: [...p.knownIds, batchId] } : p)),
+  )
+}
+
+/** True when Bee has read the chain up to now: what it doesn't list then isn't there. */
+async function chainIsCurrent(beeFetch: PendingBeeFetch): Promise<boolean> {
+  try {
+    const res = await beeFetch('/chainstate')
+
+    if (!res.ok) return false
+    const { chainTip, block } = (await res.json()) as { chainTip?: number; block?: number }
+
+    return typeof chainTip === 'number' && typeof block === 'number' && chainTip - block < CHAIN_LAG_BLOCKS
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -200,9 +239,14 @@ export async function adoptPendingPurchases(
   const adopted: string[] = []
   const done: PendingPurchase[] = []
 
-  for (const purchase of pending) {
-    // Still being answered in this process: that answer names the drive.
-    if (purchase.id && open.has(purchase.id)) continue
+  const openDepths = new Set(open.values())
+  let chainCurrent: boolean | undefined
+
+  // Newest first: of two notes that could claim one batch, the older is the
+  // likelier to be a purchase that never went out.
+  for (const purchase of [...pending].sort((a, b) => b.sentAt - a.sentAt)) {
+    // A purchase of this size is being answered right now: that answer names its drive.
+    if (openDepths.has(purchase.depth)) continue
     const known = new Set(purchase.knownIds)
     const match = (stamps ?? []).find(
       s =>
@@ -213,7 +257,7 @@ export async function adoptPendingPurchases(
     )
 
     if (!match) {
-      if (now - purchase.sentAt >= GIVE_UP_MS) {
+      if (now - purchase.sentAt >= GIVE_UP_MS && (chainCurrent ??= await chainIsCurrent(beeFetch))) {
         done.push(purchase)
         logger.info(`pending-purchase: gave up on a depth-${purchase.depth} purchase after an hour`)
       }
