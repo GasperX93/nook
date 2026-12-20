@@ -53,6 +53,8 @@ function makeBee(overrides: {
   lag?: number
   bzz?: string
   buyStatus?: number
+  /** The purchase request is cut off: no answer at all. */
+  buyCutOff?: boolean
   labelStatus?: number
 }) {
   const buys: { path: string; headers: Record<string, string> }[] = []
@@ -86,6 +88,8 @@ function makeBee(overrides: {
 
     if (path.startsWith('/stamps') && init?.method === 'POST') {
       buys.push({ path, headers: (init.headers ?? {}) as Record<string, string> })
+
+      if (overrides.buyCutOff) throw new Error('fetch failed: other side closed')
 
       if (overrides.buyStatus) return new Response('{}', { status: overrides.buyStatus })
 
@@ -374,6 +378,43 @@ describe('replacing the reserve (0.7.2)', () => {
 
     expect(await runSystemStampCheck(hanging)).toBe('failed')
     expect(await runSystemStampCheck(hanging)).toBe('exists')
+  })
+
+  it('a purchase Bee stops waiting for (504) is not bought again, and is taken over when it is mined', async () => {
+    const bee = makeBee({ buyStatus: 504 })
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('failed')
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.buys).toHaveLength(1)
+
+    // Mined later: Bee lists it under its own label, not Nook's.
+    bee.listBought({ label: 'recovered' })
+    expect(await runSystemStampCheck(bee.fetch)).toBe('bought')
+    expect(bee.labels).toEqual([{ path: `/stamps/${BATCH}`, label: SYSTEM_STAMP_LABEL }])
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.buys).toHaveLength(1)
+  })
+
+  it('a purchase cut off before Bee answers is not bought again, and is taken over when it is mined', async () => {
+    const bee = makeBee({ buyCutOff: true })
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('failed')
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.buys).toHaveLength(1)
+
+    bee.listBought({ label: 'recovered' })
+    expect(await runSystemStampCheck(bee.fetch)).toBe('bought')
+    expect(bee.labels).toEqual([{ path: `/stamps/${BATCH}`, label: SYSTEM_STAMP_LABEL }])
+    expect(bee.buys).toHaveLength(1)
+  })
+
+  it('a batch Bee already listed before the purchase is never taken for it', async () => {
+    const other = 'd'.repeat(64)
+    const bee = makeBee({ buyStatus: 504, extra: [{ batchID: other, label: 'recovered', depth: 18, usable: true }] })
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('failed')
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.labels).toEqual([])
   })
 
   it('a restart during a purchase never buys twice', async () => {

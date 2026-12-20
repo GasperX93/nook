@@ -44,6 +44,9 @@ function fakeBee() {
 
       return { ref: `g${n}`, historyRef: `h${n}` }
     },
+    async listGrantees() {
+      return []
+    },
     async uploadActBytes(_stamp, data, historyRef) {
       calls.push(`upload ${data.toString()} on ${historyRef ?? '-'}`)
       await new Promise(r => setTimeout(r, 20))
@@ -177,4 +180,65 @@ test('a failed Bee call leaves the stored head alone and doesn’t block the nex
   expect(getActState(B)?.actHistoryRef).toBe('h0')
   await grantAccess(bee, B, ['ana'], {})
   expect(getActState(B)?.actHistoryRef).toBe('h1')
+})
+
+// Bee 2.8.4 (#5744): an ACT from before has no nonce, and any change to its
+// access list makes a new key — an add too.
+
+test('adding a person to a drive from before Bee 2.8.4 is a key change; the next add is not', async () => {
+  const { bee } = fakeBee()
+
+  setActState(B, { actHistoryRef: 'h0', granteeRef: 'g0', headsSinceRotation: ['hA', 'h0'] })
+  const first = await changeAccess(bee, B, { add: ['ana'] }, {})
+
+  expect(first.keyRotated).toBe(true)
+  expect(getActState(B)).toMatchObject({
+    actHistoryRef: 'h1',
+    keyRotated: true,
+    actNonced: true,
+    headsSinceRotation: ['h1'],
+    retiredHeads: ['hA', 'h0'],
+  })
+  const second = await changeAccess(bee, B, { add: ['luka'] }, {})
+
+  expect(second.keyRotated).toBe(false)
+  expect(getActState(B)?.headsSinceRotation).toEqual(['h1', 'h2'])
+})
+
+test('the first share on an old drive that has files but no list yet is a key change too', async () => {
+  const { bee, calls } = fakeBee()
+
+  setActState(B, { actHistoryRef: 'h0' })
+  const result = await grantAccess(bee, B, ['ana'], {})
+
+  expect(calls).toEqual(['create ana on h0'])
+  expect(result.keyRotated).toBe(true)
+  expect(getActState(B)).toMatchObject({ keyRotated: true, retiredHeads: ['h0'] })
+})
+
+test('a drive whose history the app made on this Bee keeps its key when people are added', async () => {
+  const { bee } = fakeBee()
+
+  await driveHead(bee, B)
+  expect(getActState(B)?.actNonced).toBe(true)
+  const first = await grantAccess(bee, B, ['ana'], {})
+  const second = await grantAccess(bee, B, ['luka'], {})
+
+  expect(first.keyRotated).toBe(false)
+  expect(second.keyRotated).toBe(false)
+  expect(getActState(B)?.keyRotated).toBeUndefined()
+})
+
+test('a brand-new drive with no history: the first share makes one, nothing to re-publish', async () => {
+  const { bee } = fakeBee()
+  const result = await grantAccess(bee, B, ['ana'], {})
+
+  expect(result.keyRotated).toBe(false)
+  expect(getActState(B)).toMatchObject({ actHistoryRef: 'h1', actNonced: true })
+})
+
+test('a browser can’t mark a history as made on the new Bee', () => {
+  setActState(B, { actHistoryRef: 'h0' })
+  changeDriveData([{ kind: 'metadata', op: 'patch', batch: B, changes: { actNonced: true } }])
+  expect(getActState(B)?.actNonced).toBeUndefined()
 })

@@ -208,6 +208,17 @@ export function useUpload() {
       hasFeed: false,
       isEncrypted: encrypted || undefined,
       actHistoryRef: uploadHistoryAddress || undefined,
+      ...(encrypted && type !== 'file'
+        ? {
+            collectionPaths: entries.map(e => e.path),
+            ...(type === 'website'
+              ? {
+                  collectionIndex: indexDocument ?? detectIndexDocument(entries) ?? 'index.html',
+                  collectionError: '404.html',
+                }
+              : {}),
+          }
+        : {}),
       ...(pendingTag !== undefined ? { pendingTagUid: pendingTag } : {}),
     }
 

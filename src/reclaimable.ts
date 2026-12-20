@@ -1,4 +1,3 @@
-import { Binary } from 'cafe-utility'
 import Wallet from 'ethereumjs-wallet'
 import {
   createWriteStream,
@@ -21,6 +20,16 @@ import { readWalletPasswordOrThrow } from './config'
 import { logger } from './logger'
 import { getPath } from './path'
 import { listReclaimableBatches, ReclaimableBatch, unregisterReclaimableBatch } from './reclaimable-registry'
+
+// Node's own hex conversion: cafe-utility used to arrive with bee-js 13 and is
+// not a dependency of Nook.
+function hexToBytes(hex: string): Uint8Array {
+  return new Uint8Array(Buffer.from(hex.replace(/^0x/, ''), 'hex'))
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString('hex')
+}
 
 // The reclaimable-drive engine (#99): uploads through etherchunk (formerly
 // swarm-fs), which stamps chunks client-side and tracks the (bucket, slot)
@@ -404,7 +413,7 @@ function runUploadJob(entry: ReclaimableBatch, displayName: string, uploadPath: 
       const etherchunk = await loadEtherchunk()
       const root = await etherchunk.upload({
         signer: await readSigner(),
-        batchId: Binary.hexToUint8Array(entry.batchId),
+        batchId: hexToBytes(entry.batchId),
         batchDepth: entry.depth,
         uploadUrl: 'http://127.0.0.1:1633/chunks',
         stateDir: reclaimableStateDir(),
@@ -418,7 +427,7 @@ function runUploadJob(entry: ReclaimableBatch, displayName: string, uploadPath: 
           job.chunksUploaded += 1
         },
       })
-      job.reference = Binary.uint8ArrayToHex(root)
+      job.reference = bytesToHex(root)
       job.status = 'done'
     } catch (error) {
       logger.error(`reclaimable upload failed (${displayName} → ${entry.batchId.slice(0, 8)}): ${error}`)
@@ -791,11 +800,11 @@ export async function deleteReclaimableFile(batchId: string, rootHex: string): P
     rebuildFreeBitmapIfMissing(entry.batchId, entry.depth)
     const etherchunk = await loadEtherchunk()
     const opts = {
-      batchId: Binary.hexToUint8Array(entry.batchId),
+      batchId: hexToBytes(entry.batchId),
       batchDepth: entry.depth,
       stateDir: reclaimableStateDir(),
     }
-    await etherchunk.deleteFile({ ...opts, rootHash: Binary.hexToUint8Array(rootHex) })
+    await etherchunk.deleteFile({ ...opts, rootHash: hexToBytes(rootHex) })
     removeFolderAssignment(entry.batchId, rootHex)
 
     return etherchunk.status(opts)
@@ -830,12 +839,12 @@ export async function listReclaimableDrives(): Promise<ReclaimableDriveView[]> {
     try {
       const etherchunk = await loadEtherchunk()
       const opts = {
-        batchId: Binary.hexToUint8Array(entry.batchId),
+        batchId: hexToBytes(entry.batchId),
         batchDepth: entry.depth,
         stateDir: reclaimableStateDir(),
       }
       const files = etherchunk.list(opts).map(row => {
-        const reference = Binary.uint8ArrayToHex(row.rootHash)
+        const reference = bytesToHex(row.rootHash)
 
         return {
           name: path.basename(row.path),

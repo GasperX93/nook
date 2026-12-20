@@ -9,6 +9,7 @@ import { runElectronTray } from './electron'
 import { startChequebookMonitor } from './chequebook-monitor'
 import { startDepthSave } from './depth-save'
 import { startExtendMonitor } from './extend-monitor'
+import { startPendingPurchaseWatcher } from './pending-purchase'
 import { startSystemStampMonitor } from './system-stamp'
 import { startAutoUpdates, startUpdateChecker } from './update-checker'
 import { startMonitorIfNeeded } from './funding-monitor'
@@ -138,6 +139,7 @@ async function main() {
   startExtendMonitor()
   startDepthSave()
   startSystemStampMonitor()
+  startPendingPurchaseWatcher()
   startUpdateChecker()
   runElectronTray()
 

@@ -173,13 +173,16 @@ function folderTree(folders: Item[], rootId: string): Set<string> {
  * history and lose a grant. Once the app has a value, browsers can't change it;
  * `keyRotated` they may only clear (after a re-publish).
  */
-const SERVER_OWNED = ['actHistoryRef', 'granteeRef', 'headsSinceRotation', 'retiredHeads'] as const
+const SERVER_OWNED = ['actHistoryRef', 'granteeRef', 'headsSinceRotation', 'retiredHeads', 'actNonced'] as const
 
 function browserChanges(current: Record<string, unknown>, changes: Record<string, unknown>): Record<string, unknown> {
   const allowed: Record<string, unknown> = {}
 
   for (const [key, value] of Object.entries(changes)) {
     if ((SERVER_OWNED as readonly string[]).includes(key) && current[key] !== undefined) continue
+
+    // Only the app knows which Bee made a history (act-head.ts).
+    if (key === 'actNonced') continue
 
     if (key === 'keyRotated' && value) continue
     allowed[key] = value

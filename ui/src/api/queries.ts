@@ -203,12 +203,14 @@ export function useCreateReclaimable() {
       depth,
       encrypted,
       label,
+      autoExtendMonths,
     }: {
       amount: string
       depth: number
       encrypted: boolean
       label?: string
-    }) => serverApi.createReclaimable(amount, depth, encrypted, label),
+      autoExtendMonths?: number
+    }) => serverApi.createReclaimable(amount, depth, encrypted, label, autoExtendMonths),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['server', 'reclaimable'] })
       // The batch also shows up on the node's stamp list (filtered out of the
@@ -228,12 +230,16 @@ export function useBuyStamp() {
       depth,
       immutable,
       label,
+      encrypted,
+      autoExtendMonths,
     }: {
       amount: string
       depth: number
       immutable?: boolean
       label?: string
-    }) => serverApi.buyStamp(amount, depth, Boolean(immutable), label),
+      encrypted?: boolean
+      autoExtendMonths?: number
+    }) => serverApi.buyStamp(amount, depth, Boolean(immutable), label, { encrypted, autoExtendMonths }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['bee', 'stamps'] })
     },
