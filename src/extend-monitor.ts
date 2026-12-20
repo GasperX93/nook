@@ -302,6 +302,28 @@ function recordFailure(batchId: string, reason: string, pending?: PendingCharge)
   logger.error(`auto-extend failed for ${batchId.slice(0, 8)}: ${reason}`)
 }
 
+/** The drive is gone from the chain: one bell notice, then auto-extend off. */
+function stopForExpiredDrive(batchId: string, label: string): void {
+  const settings = getAutoExtendSettings()
+  const entry = settings[batchId]
+
+  if (!entry) return
+  entry.enabled = false
+  delete entry.lastFailure
+  delete entry.notifiedUpcomingAt
+  delete entry.notifiedBlockedAt
+  settings[batchId] = entry
+  saveSettings(settings)
+  pushNotification({
+    type: 'info',
+    title: `Drive "${label}" has expired`,
+    body: 'It can no longer be extended, so automatic extension was switched off for it.',
+    link: '/drive',
+    data: { batchId },
+  })
+  logger.info(`auto-extend: ${batchId.slice(0, 8)} has expired — switched off for this drive`)
+}
+
 function recordSuccess(batchId: string): void {
   const settings = getAutoExtendSettings()
   const entry = settings[batchId]
@@ -359,8 +381,10 @@ async function checkOneBatch(
 
     if (batch === 'gone') {
       // Chain is synced (checked above), so a 404 is real expiry — nothing to
-      // extend anymore. Record once; the UI shows the drive's own tombstone.
-      recordFailure(batchId, 'The drive has already expired — it can no longer be extended')
+      // extend anymore. Say it once in the bell and switch auto-extend off for
+      // this drive: left on, the same failure came back as a banner on every
+      // start, with nothing the person could do about it.
+      stopForExpiredDrive(batchId, label)
 
       return BigInt(0)
     }

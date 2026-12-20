@@ -169,13 +169,43 @@ describe('runExtendCheck', () => {
     expect(getAutoExtendFailures()).toHaveLength(0)
   })
 
-  it('batch gone (404 on synced chain) → honest failure, no topup', async () => {
+  it('batch gone (404 on synced chain) → no topup, auto-extend switched off, said once in the bell', async () => {
     setAutoExtendSetting(BATCH, true, 3)
     const bee = makeBee({ batchStatus: 404 })
 
-    await runExtendCheck(bee.fetch)
+    const hasFailures = await runExtendCheck(bee.fetch)
+
     expect(bee.topups).toHaveLength(0)
-    expect(getAutoExtendFailures()[0].reason).toMatch(/already expired/)
+    // No failure left behind: the banner must not come back on every start.
+    expect(hasFailures).toBe(false)
+    expect(getAutoExtendFailures()).toHaveLength(0)
+    expect(getAutoExtendSettings()[BATCH].enabled).toBe(false)
+
+    await runExtendCheck(bee.fetch)
+
+    const notices = loadNotifications().filter(n => /has expired/.test(n.title))
+
+    expect(notices).toHaveLength(1)
+    expect(notices[0].type).toBe('info')
+  })
+
+  it('batch gone with a failure already on record (as left by 0.7.7) → the failure is cleared', async () => {
+    setAutoExtendSetting(BATCH, true, 3)
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, bzz: '1' }).fetch)
+    expect(getAutoExtendFailures()).toHaveLength(1)
+
+    await runExtendCheck(makeBee({ batchStatus: 404 }).fetch)
+
+    expect(getAutoExtendFailures()).toHaveLength(0)
+    expect(getAutoExtendSettings()[BATCH].enabled).toBe(false)
+  })
+
+  it('batch unreadable on a lagging chain → auto-extend stays on', async () => {
+    setAutoExtendSetting(BATCH, true, 3)
+
+    await runExtendCheck(makeBee({ batchStatus: 404, lag: 500 }).fetch)
+
+    expect(getAutoExtendSettings()[BATCH].enabled).toBe(true)
   })
 
   it('manual extend racing the check → pre-payment re-read prevents double-spend', async () => {
