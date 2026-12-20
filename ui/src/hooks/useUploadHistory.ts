@@ -39,6 +39,14 @@ export interface UploadRecord {
   /** ACT history reference (needed for ACT download) */
   actHistoryRef?: string
   /**
+   * Encrypted folder/website: the path of every file in it, and its index and
+   * error documents. A re-publish reads the files back by these paths — since
+   * Bee 2.8.4 the folder's own file list is encrypted and Bee has no call that lists it.
+   */
+  collectionPaths?: string[]
+  collectionIndex?: string
+  collectionError?: string
+  /**
    * Bee tag uid while the upload is still propagating to the network (#23).
    * Set at record creation (records are written BEFORE the propagation wait —
    * navigating away must never lose a file's address), cleared centrally by

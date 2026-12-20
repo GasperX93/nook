@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.7.8](https://github.com/GasperX93/nook/releases/tag/v0.7.8) (2026-12-20)
+
+New to Nook? Read the [user guide](https://nook-drive.eth.limo/docs.html) and [how Nook works](https://nook-drive.eth.limo/how-it-works.html) on the Nook website — [nook-drive.eth.limo](https://nook-drive.eth.limo).
+
+### Important: shared encrypted drives need 0.7.8 on both sides
+* **Update before you share** — this version brings a new Bee node with a new format for encrypted drives. A drive shared from 0.7.8 can't be opened in 0.7.7 or older; the older version shows "Could not access this drive". The person only needs to update Nook, nothing has to be shared again. Drives shared from an older version still open in 0.7.8.
+* **The share window says so** — it reminds you that people you share with need Nook 0.7.8 or newer.
+
+### Bee 2.8.5
+* **New Bee node** — Nook now runs Bee 2.8.5, which includes the security fixes of Bee 2.8.4 and a fix for uploads reaching the network. Updating is recommended. Nook downloads the new node by itself on first start.
+* **Older encrypted drives are brought to the new format when needed** — when you add a person to an encrypted drive made before this version, Nook re-publishes the drive so everyone with access can open all files. After removing a person, use Re-publish drive as before. A re-publish now uses drive space again each time.
+
+### Buying and extending drives
+* **A purchase that takes long is no longer lost** — if the network is slow, Nook tells you the purchase is still on its way and not to buy again. The drive then appears by itself with its name and type, and you pay once.
+* **Also when the purchase is interrupted** — if your node stops or the computer sleeps in the middle of a purchase, the drive comes back with the name you gave it, and as a deletable drive if you chose that.
+
+### Fixes
+* **Expired drive with auto-extend** — the "Couldn't extend" notice came back after every start. Nook now tells you once and switches auto-extend off for that drive.
+* **Swarm ID connect window** — it no longer offers to buy a drive that Nook doesn't use.
+
+### Under the hood
+* **Safer builds** — the Bee download is checked against a pinned checksum, install scripts of dependencies are blocked, and release builds are made only from the release branch.
+* **Security updates** of Electron and several libraries.
+
 ## [0.7.7](https://github.com/GasperX93/nook/releases/tag/v0.7.7) (2026-10-31)
 
 New to Nook? Read the [user guide](https://nook-drive.eth.limo/docs.html) and [how Nook works](https://nook-drive.eth.limo/how-it-works.html) on the Nook website — [nook-drive.eth.limo](https://nook-drive.eth.limo).

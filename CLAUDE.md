@@ -25,6 +25,10 @@ Do not reason from assumptions, memory, or diff text alone. Every claim about ho
 ## Commands
 
 ```bash
+# Install (root .npmrc blocks dependency install scripts)
+npm ci && npm run install:scripts   # install:scripts runs the 5 allowed ones (list in devkit.mjs)
+cd ui && npm ci                      # ui/.npmrc blocks install scripts too; none are needed there
+
 # Development
 npm start              # Run Electron app + UI concurrently (dev mode)
 
@@ -74,6 +78,8 @@ The app has two main layers:
 | `chequebook-monitor.ts` | Auto-funds the chequebook for bandwidth (deposits when balance drops below threshold) |
 | `identity-cache.ts` | Server-side cache for the wallet-derived identity (survives page reloads) |
 | `reclaimable.ts` | Deletable-drive engine (#99): uploads via etherchunk (client-side stamping + slot ledger), delete-frees-space, folders, upload jobs, on-chain expiry checks (#106) |
+| `feed-update.ts` | Writes a feed update through bee-js and returns the feed's permanent address, checked to be 64 hex (`/feed-update`) |
+| `pending-purchase.ts` | Drive purchases whose answer never came (Bee's 504 since 2.8.4, or a request cut off by a stop/crash/sleep): every purchase is noted on disk BEFORE it is sent (`trackPurchase`) and crossed out when Bee answers; a leftover one is matched to the batch Bee later lists under its `recovered` label and gets its name, Activity entry and (deletable drives) its registration. The reserve does the same for itself in `system-stamp.ts` |
 | `reclaimable-registry.ts` | Registry of ledger-managed batches + poison guards (refuses Bee-stamped writes to them) |
 | `browser.ts` / `nook-deep-link.ts` | Opens the dashboard in the default browser; `nook://` protocol deep links (contact links) |
 | `status.ts` | `/status` endpoint — exposes `mode` (ultra-light/light), `assetsReady` |
@@ -87,7 +93,7 @@ The app has two main layers:
 
 **Startup sequence** (`index.ts`): migrations → splash → download Bee if needed → API key → claim port 3054 → start Koa server → init Bee config → launch Bee → start funding monitor → start chequebook monitor → setup tray → keep-alive loop.
 
-**Bundled Bee version**: `EXPECTED_BEE_VERSION` in `src/downloader.ts` (currently **2.8.3**). On launch the downloader compares the installed binary's version and force-redownloads on mismatch — existing installs auto-upgrade.
+**Bundled Bee version**: `EXPECTED_BEE_VERSION` in `src/downloader.ts` (currently **2.8.5**). On launch the downloader compares the installed binary's version and force-redownloads on mismatch — existing installs auto-upgrade. The download must match the SHA-256 pinned in `BEE_SHA256` (same file) or it is thrown away — **on every Bee bump replace all checksums** (from the release's `bee_<version>_checksums.txt`, cross-checked with the GitHub asset digests).
 
 **Ultra-light / light mode**: New installs start in ultra-light mode (`swap-enable: false`, no `blockchain-rpc-endpoint`). Bee API is available immediately without funds. The funding monitor polls wallet balance every 15s. When xDAI is detected: stop Bee → write `blockchain-rpc-endpoint` and `swap-enable: true` → restart in light mode. Postage sync takes ~2–3 minutes thanks to clean snapshot loading.
 
@@ -125,7 +131,7 @@ Key files:
 
 ### Messaging (`ui/src/notify/` + `@swarm-notify/sdk`)
 
-End-to-end encrypted messaging over Swarm feeds, using the **swarm-notify SDK** (pinned by commit in `ui/package.json` to `github:GasperX93/swarm-notify#<rev>`):
+End-to-end encrypted messaging over Swarm feeds, using the **swarm-notify SDK** (`ui/package.json` points at a pre-built `.tgz` on a swarm-notify GitHub release, tagged `v<version>-<commit>`; the lockfile pins its checksum. To move to a new SDK commit: build + `npm pack` it there, publish the file as a release, change the URL and run `npm install --package-lock-only` in `ui/`):
 
 - **Append-only mailbox** (v2 feed topic): one message = one immutable feed index. The sender owns a persisted per-recipient **send cursor** (`notify/messages.ts`) so writes never depend on a network read-latest. ALL senders route through `notify/send-message.ts` → `sendMailboxMessage` (cursor + `mailbox.send`); per-recipient serialization via `notify/send-queue.ts`; node-readiness gate via `notify/bee-ready.ts`.
 - **Payloads are direct-pushed** (`deferred: false` in the SDK and in Koa `/upload-bytes`) — "sent" means on-the-network; feed slots (SOC writes) are always direct in Bee.
@@ -147,6 +153,10 @@ Share links: `nook://drive-share?topic=<hex>&owner=<hex>&publisher=<hex>&…` (p
 ACT uses the **Bee node's public key** (from `/addresses`) as the sharing key, NOT the Nook identity key. The identity key is used for messaging and the identity feed (Nook address); ACT on account keys is a future direction.
 
 **Revoke rotates the ACT key** (Bee `pkg/accesscontrol`): content uploaded before a revoke stays encrypted under the OLD key, so a re-granted person can't open it until the drive is **re-published** (`ui/src/lib/republish.ts` re-encrypts files under the current key).
+
+**Bee 2.8.4 ACT format (#5744)**: ACT uploads and grantee lists return **81-byte references** (162 hex) and ACT uploads are always chunk-encrypted. bee-js's `Reference` accepts 32/64-byte references only; bee-js 14 adds `ActReference` for the 81-byte form (grantee calls, uploads with `act`, `MantarayNode.unmarshal`). Nook keeps these references as plain strings and makes every ACT call through plain `fetch` (`makeActBee` in `server.ts`, `/act/download`), not through bee-js. An ACT made before 2.8.4 gets a **new key on its first grantee change, an add too**: `act-head.ts` marks histories made/changed on 2.8.4 (`actNonced`) and reports `keyRotated` for the others, which triggers a re-publish. Re-publish now writes new chunks every time (fresh chunk keys), so it uses drive space again. Encrypted folders keep their file list on the record (`collectionPaths`) and re-publish reads files back by path; listing such a manifest through bee-js 14 is documented upstream but untested in Nook.
+
+**bee-js 14**: `feed.createManifest` returns an upload result, not the reference — the permanent address is `result.reference` (`src/feed-update.ts`, which also checks it is 64 hex).
 
 **Shared/encrypted content uploads are direct** (`swarm-deferred-upload: false`) — deferred uploads left chunks on the local light node and recipients got 404s. This applies to ACT file/collection uploads, metadata, and the feed wrapper.
 

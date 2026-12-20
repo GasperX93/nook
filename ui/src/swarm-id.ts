@@ -1,7 +1,7 @@
 /**
  * Swarm ID integration.
  *
- * Wraps @snaha/swarm-id 0.7.x: a hidden iframe from the trusted origin holds
+ * Wraps @snaha/swarm-id 0.8.x: a hidden iframe from the trusted origin holds
  * the account, `connect()` opens the auth popup, and `deriveAppSecret(label)`
  * yields 32 bytes that are the SAME for this account+app+label on every
  * device — the property the MetaMask signature provides in the wallet path.
@@ -56,6 +56,11 @@ export async function getSwarmId(): Promise<SwarmIdClient> {
         name: 'Nook',
         description: 'Swarm desktop node manager',
       },
+      // Nook stores through its own node and only takes its identity from
+      // Swarm ID, so it asks for zero drives. An explicit empty request (not
+      // an absent one) is what makes the connect window skip its "Set up a
+      // drive" offer, which users read as something Nook needs (swarm-id #861).
+      permissions: { drives: [] },
       buttonConfig: {
         connectText: 'Sign in with Swarm ID',
         loadingText: 'Signing in…',

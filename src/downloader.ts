@@ -1,4 +1,5 @@
 import { execSync } from 'child_process'
+import { createHash } from 'crypto'
 import { unzip } from 'cross-zip'
 import { ensureDir, existsSync, removeSync, renameSync, unlinkSync, writeFileSync } from 'fs-extra'
 import fetch from 'node-fetch'
@@ -14,6 +15,8 @@ interface DownloadOptions {
   force?: boolean
   /** A smaller download is an error page, not the asset. */
   minBytes?: number
+  /** The download must have exactly this SHA-256 (hex), or it is thrown away. */
+  sha256?: string
 }
 
 /** The Bee binary is ~50 MB; anything under this is not it. */
@@ -32,7 +35,35 @@ const platformTable = {
   linux: 'linux',
 }
 
-export const EXPECTED_BEE_VERSION = '2.8.3'
+export const EXPECTED_BEE_VERSION = '2.8.5'
+
+/**
+ * SHA-256 of each Bee binary Nook downloads, for EXPECTED_BEE_VERSION. Bee
+ * runs next to the wallet, so a download that is not exactly the file checked
+ * at release time is refused — the version number alone says nothing about
+ * what the file is. An asset with no entry here is not downloaded.
+ *
+ * On every Bee bump, replace ALL entries: take them from the release's
+ * `bee_<version>_checksums.txt` and compare with the asset digests GitHub
+ * shows (`gh api repos/ethersphere/bee/releases/tags/v<version>`).
+ */
+export const BEE_SHA256: Record<string, string> = {
+  'bee-darwin-amd64': 'f41882e0743ca0dbb4977681806c2ceae2e8928e8d38087348cf058c735557f2',
+  'bee-darwin-arm64': '836ba3faf48f3e1b2b49b29afa0a8709eb2e2801354e9c3186c78bde96c5e3af',
+  'bee-linux-amd64': 'a2a5ab6245100e08fdfaa56d2f75a38b07cb286e5ff3d7fd5143775c48e3bedd',
+  'bee-linux-arm64': '63c4fba358a3dac4425e939840069f04d49e086d769e047cb7c00021df0797eb',
+  'bee-windows-amd64.exe': '0c79ad11b82ddde756fb1073dfb0bc3cefe22ee77d36810ee543e42cf41fe02c',
+}
+
+/** The release asset for this system, e.g. `bee-darwin-arm64`; null when unsupported. */
+export function beeAssetName(): string | null {
+  const archString = Reflect.get(archTable, process.arch)
+  const platformString = Reflect.get(platformTable, process.platform)
+
+  if (!archString || !platformString) return null
+
+  return `bee-${platformString}-${archString}${process.platform === 'win32' ? '.exe' : ''}`
+}
 
 export function isBeeAssetReady(): boolean {
   return existsSync(getPath(process.platform === 'win32' ? 'bee.exe' : 'bee'))
@@ -59,12 +90,16 @@ export function getInstalledBeeVersion(): string | null {
 }
 
 export async function runDownloader(force = false): Promise<void> {
-  const archString = Reflect.get(archTable, process.arch)
-  const platformString = Reflect.get(platformTable, process.platform)
+  const asset = beeAssetName()
   const suffixString = process.platform === 'win32' ? '.exe' : ''
 
-  if (!archString || !platformString) {
+  if (!asset) {
     throw Error(`Unsupported system: arch=${arch()} platform=${platform()}`)
+  }
+  const sha256 = BEE_SHA256[asset]
+
+  if (!sha256) {
+    throw Error(`No checksum for ${asset} ${EXPECTED_BEE_VERSION} — not downloading it`)
   }
   await ensureDir(paths.data)
 
@@ -81,9 +116,9 @@ export async function runDownloader(force = false): Promise<void> {
   }
 
   await ensureAsset(
-    `https://github.com/ethersphere/bee/releases/download/v${EXPECTED_BEE_VERSION}/bee-${platformString}-${archString}${suffixString}`,
+    `https://github.com/ethersphere/bee/releases/download/v${EXPECTED_BEE_VERSION}/${asset}`,
     `bee${suffixString}`,
-    { chmod: process.platform !== 'win32', force, minBytes: MIN_BEE_BYTES },
+    { chmod: process.platform !== 'win32', force, minBytes: MIN_BEE_BYTES, sha256 },
   )
 
   const installed = getInstalledBeeVersion()
@@ -117,7 +152,7 @@ async function ensureAsset(url: string, target: string, options: DownloadOptions
 
   logger.info(`Downloading to ${finalPath}`)
   try {
-    await downloadFile(url, tempPath, options.minBytes ?? 0)
+    await downloadFile(url, tempPath, options.minBytes ?? 0, options.sha256)
   } catch (error) {
     removeSync(tempPath)
     throw error
@@ -142,12 +177,21 @@ async function ensureAsset(url: string, target: string, options: DownloadOptions
   logger.info('OK')
 }
 
-async function downloadFile(url: string, target: string, minBytes: number): Promise<void> {
+async function downloadFile(url: string, target: string, minBytes: number, sha256?: string): Promise<void> {
   const response = await fetch(url)
 
   if (!response.ok) throw new Error(`Couldn't download ${url}: ${response.status} ${response.statusText}`)
   const data = Buffer.from(await response.arrayBuffer())
 
   if (data.length < minBytes) throw new Error(`Couldn't download ${url}: got only ${data.length} bytes`)
+
+  if (sha256) {
+    const actual = createHash('sha256').update(data).digest('hex')
+
+    // Checked before anything is written: a file that isn't the pinned one never reaches the disk.
+    if (actual !== sha256) {
+      throw new Error(`Couldn't download ${url}: checksum mismatch (got ${actual}, expected ${sha256})`)
+    }
+  }
   writeFileSync(target, data)
 }

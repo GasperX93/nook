@@ -183,8 +183,14 @@ export const serverApi = {
    * Proxied through the server so that the immutable header is sent correctly
    * (Electron renderer fetch strips custom headers on localhost requests).
    */
-  buyStamp: async (amount: string, depth: number, immutable: boolean, label?: string) =>
-    serverPost<{ batchID: string }>('/buy-stamp', { amount, depth, immutable, label }),
+  /** `after`: what the dashboard sets once the purchase answers — the app does it if the answer comes late. */
+  buyStamp: async (
+    amount: string,
+    depth: number,
+    immutable: boolean,
+    label?: string,
+    after?: { encrypted?: boolean; autoExtendMonths?: number },
+  ) => serverPost<{ batchID: string }>('/buy-stamp', { amount, depth, immutable, label, ...after }),
 
   withdraw: async (token: 'bzz' | 'dai', amount: string, to: string) =>
     serverPost<{ success: boolean; txHash: string }>('/withdraw', { token, amount, to }),
@@ -227,12 +233,21 @@ export const serverApi = {
   // ─── ACT grantee management ────────────────────────────────────────────
 
   createGrantees: async (stampId: string, grantees: string[], historyRef?: string) =>
-    serverPost<{ ref: string; historyRef: string }>('/grantee', { stampId, grantees, historyRef }),
+    serverPost<{ ref: string; historyRef: string; keyRotated?: boolean }>('/grantee', {
+      stampId,
+      grantees,
+      historyRef,
+    }),
 
   getGrantees: async (ref: string) => serverGet<{ grantees: string[] }>(`/grantee/${ref}`),
 
   patchGrantees: async (ref: string, stampId: string, historyRef: string, add?: string[], revoke?: string[]) =>
-    serverPatch<{ ref: string; historyRef: string }>(`/grantee/${ref}`, { stampId, historyRef, add, revoke }),
+    serverPatch<{ ref: string; historyRef: string; keyRotated?: boolean }>(`/grantee/${ref}`, {
+      stampId,
+      historyRef,
+      add,
+      revoke,
+    }),
 
   // ─── Reclaimable drives (#99) ────────────────────────────────────────────
   // Batches stamped client-side by the server's reclaimable engine: deleting
@@ -241,8 +256,13 @@ export const serverApi = {
 
   listReclaimable: async () => serverGet<{ drives: ReclaimableDrive[] }>('/reclaimable'),
 
-  createReclaimable: async (amount: string, depth: number, encrypted: boolean, label?: string) =>
-    serverPost<{ batchID: string }>('/reclaimable', { amount, depth, encrypted, label }),
+  createReclaimable: async (
+    amount: string,
+    depth: number,
+    encrypted: boolean,
+    label?: string,
+    autoExtendMonths?: number,
+  ) => serverPost<{ batchID: string }>('/reclaimable', { amount, depth, encrypted, label, autoExtendMonths }),
 
   /** Raw-bytes upload; returns a job id — poll getReclaimableUpload for receipt-confirmed progress */
   uploadReclaimableFile: async (batchId: string, file: File) => {

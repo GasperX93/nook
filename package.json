@@ -10,7 +10,7 @@
       "url": "https://github.com/ethersphere/swarm-desktop"
     }
   ],
-  "version": "0.7.7",
+  "version": "0.7.8",
   "description": "Permanent decentralized storage for files, folders and websites",
   "repository": "https://github.com/GasperX93/nook",
   "main": "dist/desktop/src/index.js",
@@ -29,6 +29,7 @@
     "open:ui": "node devkit.mjs open:ui",
     "purge:data": "node devkit.mjs purge:data",
     "purge:logs": "node devkit.mjs purge:logs",
+    "install:scripts": "node devkit.mjs install:scripts",
     "clean": "rimraf dist out",
     "depcheck": "depcheck . && depcheck ui/",
     "lint": "eslint --fix \"src/**/*.ts\" && cd ui && npm run lint",
@@ -48,6 +49,9 @@
     "desktop"
   ],
   "license": "BSD-3-Clause",
+  "engines": {
+    "node": ">=20.11"
+  },
   "devDependencies": {
     "@electron-forge/cli": "^7.11.1",
     "@electron-forge/maker-deb": "^7.11.1",
@@ -56,7 +60,6 @@
     "@electron-forge/maker-squirrel": "^7.11.1",
     "@electron-forge/maker-zip": "^7.11.1",
     "@electron-forge/publisher-github": "^7.11.1",
-    "@kayahr/jest-electron-runner": "^4.4.1",
     "@types/cross-zip": "^4.0.0",
     "@types/fs-extra": "^9.0.13",
     "@types/jest": "^27.4.1",
@@ -94,7 +97,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@ethersphere/bee-js": "13.2.0",
+    "@ethersphere/bee-js": "14.0.0",
     "@koa/router": "^10.1.1",
     "better-sqlite3": "^12.11.1",
     "cross-zip": "^4.0.0",
