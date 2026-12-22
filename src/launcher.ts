@@ -175,10 +175,14 @@ async function launchBee(abortController?: AbortController) {
 /**
  * How long Bee gets to shut down after the interrupt before it is killed. Bee
  * closes its stores on the way out, and a kill in the middle of that is worse
- * than a slow quit. Measured on a light node (Nook's own logs, 2026-12): a
- * full shutdown took under 0.3 s, so this only ever matters for a hung Bee.
+ * than a slow quit. Bee 2.8.5 has no overall limit of its own (cmd/bee/cmd/
+ * start.go waits for Shutdown or a second signal); inside Shutdown one step,
+ * letting running API requests finish, is limited to 15 s (pkg/node/node.go),
+ * and the stores close after it. So: four times that step.
+ * Seen in Nook's logs on a light node with nothing running: under 0.3 s (two
+ * complete shutdowns only — not a measurement of a busy node).
  */
-export const STOP_GRACE_MS = 30_000
+export const STOP_GRACE_MS = 60_000
 
 /**
  * Runs a process until it has EXITED. Aborting asks it to stop (SIGINT) and

@@ -17,7 +17,8 @@ const DATA = 'test/data/run-process-spec'
 const unix = process.platform === 'win32' ? describe.skip : describe
 
 beforeAll(() => mkdirSync(DATA, { recursive: true }))
-afterAll(() => rmSync(DATA, { recursive: true, force: true }))
+// The log writer closes without being awaited: retry while it lets go of its files.
+afterAll(() => rmSync(DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
 
 /** Resolves with how the promise ended and how long after `from` that was. */
 async function outcome(run: Promise<void>, from: () => number) {
