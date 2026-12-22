@@ -434,6 +434,28 @@ describe('replacing the reserve (0.7.2)', () => {
     expect(bee.buys).toHaveLength(1)
   })
 
+  it('a purchase answered with 500 is tried again after an hour, and stops after 3', async () => {
+    const bee = makeBee({ buyStatus: 500 })
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now')
+
+    try {
+      clock.mockReturnValue(now)
+      expect(await runSystemStampCheck(bee.fetch)).toBe('failed')
+      clock.mockReturnValue(now + 61 * 60_000)
+      await runSystemStampCheck(bee.fetch)
+      clock.mockReturnValue(now + 122 * 60_000)
+      await runSystemStampCheck(bee.fetch)
+      expect(bee.buys).toHaveLength(3)
+
+      clock.mockReturnValue(now + 300 * 60_000)
+      await runSystemStampCheck(bee.fetch)
+      expect(bee.buys).toHaveLength(3)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('a refused purchase (4xx) leaves no note behind', async () => {
     const bee = makeBee({ buyStatus: 400 })
 

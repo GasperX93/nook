@@ -402,6 +402,38 @@ describe('an extension Bee stopped waiting for', () => {
     expect(getAutoExtendFailures()).toHaveLength(1)
   })
 
+  // The failure banner sends people to the drive's Extend window; saving the
+  // auto-extend setting there must not end the hold.
+  it('saving the setting again does not end the hold', async () => {
+    setAutoExtendSetting(BATCH, true, 1)
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, topupStatus: 504 }).fetch)
+
+    setAutoExtendSetting(BATCH, true, 3)
+    expect(getAutoExtendSettings()[BATCH].lastFailure?.pending).toBeDefined()
+
+    const bee = makeBee({ ttl: 5 * DAY })
+
+    await runExtendCheck(bee.fetch)
+    expect(bee.topups).toHaveLength(0)
+  })
+
+  it('saving the setting still clears an ordinary failure, and an old unanswered one', async () => {
+    setAutoExtendSetting(BATCH, true, 1)
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, topupStatus: 400 }).fetch)
+    setAutoExtendSetting(BATCH, true, 1)
+    expect(getAutoExtendSettings()[BATCH].lastFailure).toBeUndefined()
+
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, topupStatus: 504 }).fetch)
+    const later = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60_000 + 1)
+
+    try {
+      setAutoExtendSetting(BATCH, true, 1)
+    } finally {
+      later.mockRestore()
+    }
+    expect(getAutoExtendSettings()[BATCH].lastFailure).toBeUndefined()
+  })
+
   it('pays again once the unanswered extension is two hours old', async () => {
     setAutoExtendSetting(BATCH, true, 1)
     await runExtendCheck(makeBee({ ttl: 5 * DAY, topupStatus: 504 }).fetch)

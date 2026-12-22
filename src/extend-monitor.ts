@@ -97,10 +97,13 @@ export function setAutoExtendSetting(batchId: string, enabled: boolean, months: 
   if (!Number.isInteger(months) || months < 1 || months > 24) throw new Error(`Invalid duration: ${months} months`)
   const settings = getAutoExtendSettings()
   const entry: AutoExtendEntry = { ...settings[id], enabled, months }
+  const out = entry.lastFailure
 
   // A fresh decision clears stale failure state either way: disabled drives
-  // shouldn't warn, and re-enabling deserves a clean retry.
-  delete entry.lastFailure
+  // shouldn't warn, and re-enabling deserves a clean retry. Except the note
+  // of an extension that is still out: saving the setting again (the failure
+  // banner sends people here) must not make the next pass pay a second time.
+  if (!(out?.pending && Date.now() - out.at < PENDING_CHARGE_MS)) delete entry.lastFailure
   settings[id] = entry
   saveSettings(settings)
 
@@ -541,7 +544,8 @@ async function checkOneBatch(
     } catch (error) {
       // No answer at all (Bee stopped, the request was cut off): it may have
       // been sent.
-      recordFailure(batchId, `No answer from the node (${String((error as Error)?.message ?? error)})`, out)
+      logger.error(`auto-extend: no answer for ${batchId.slice(0, 8)}: ${String((error as Error)?.message ?? error)}`)
+      recordFailure(batchId, 'The node gave no answer — the extension may still go through', out)
 
       return BigInt(0)
     }
@@ -556,7 +560,13 @@ async function checkOneBatch(
     if (!topup.ok) {
       // 5xx: Bee answers 500 for errors it has no name for, also after the
       // payment was sent (pending-purchase.ts) — unknown. 4xx: refused.
-      recordFailure(batchId, `Extension transaction failed (${topup.status})`, topup.status >= 500 ? out : undefined)
+      recordFailure(
+        batchId,
+        topup.status >= 500
+          ? `The node gave no clear answer (${topup.status}) — the extension may still go through`
+          : `Extension transaction failed (${topup.status})`,
+        topup.status >= 500 ? out : undefined,
+      )
 
       return BigInt(0)
     }
