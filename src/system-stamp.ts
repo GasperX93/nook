@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'fs'
 
 import { BATCH_CREATE_GAS_LIMIT } from './blockchain'
 import { readConfigYaml } from './config'
-import { getAutoExtendSettings, setAutoExtendSetting, topupAmount } from './extend-monitor'
+import { getAutoExtendSettings, setAutoExtendMonths, setAutoExtendSetting, topupAmount } from './extend-monitor'
 import { fetchWithTimeout } from './fetch-timeout'
 import { isOwnBee } from './foreign-bee'
 import { getMode } from './funding-monitor'
@@ -268,6 +268,13 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
       // dropped, so it can't claim someone else's `recovered` batch later.
       if (state.pendingBuy && Date.now() - state.pendingBuy.sentAt >= PENDING_BUY_GIVE_UP_MS) {
         writeState({ pendingBuy: undefined })
+      }
+
+      // The reserve is always extended by SYSTEM_STAMP_MONTHS, like it is
+      // bought. Until 0.7.8 the Settings switch saved 3 months when it was
+      // turned off and on again; put right here, for the reserve only.
+      if (setAutoExtendMonths(keep.batchID, SYSTEM_STAMP_MONTHS)) {
+        logger.info(`system-stamp: auto-extend for the reserve set back to ${SYSTEM_STAMP_MONTHS} month(s)`)
       }
 
       for (const old of labelled) {

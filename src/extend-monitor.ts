@@ -107,6 +107,22 @@ export function setAutoExtendSetting(batchId: string, enabled: boolean, months: 
   return entry
 }
 
+/**
+ * Change only the duration of a drive that already has a setting; everything
+ * else (on/off, a recorded failure, notice flags) stays. True when it changed.
+ */
+export function setAutoExtendMonths(batchId: string, months: number): boolean {
+  const id = batchId.toLowerCase()
+  const settings = getAutoExtendSettings()
+  const entry = settings[id]
+
+  if (!entry || entry.months === months) return false
+  settings[id] = { ...entry, months }
+  saveSettings(settings)
+
+  return true
+}
+
 /** Failures for /status — the UI banner keys on these. */
 export function getAutoExtendFailures(): AutoExtendFailure[] {
   const failures: AutoExtendFailure[] = []

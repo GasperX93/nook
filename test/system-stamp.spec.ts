@@ -309,6 +309,19 @@ describe('replacing the reserve (0.7.2)', () => {
     expect(exact.buys).toHaveLength(0)
   })
 
+  // Until 0.7.8 the Settings switch saved 3 months for the reserve.
+  it('sets the reserve’s auto-extend back to 1 month, keeps on/off, and leaves drives alone', async () => {
+    const drive = 'f'.repeat(64)
+    const bee = makeBee({ reserve: { depth: 18, bucketDepth: 16, utilizationRatio: 0.1 } })
+
+    setAutoExtendSetting(OLD, false, 3)
+    setAutoExtendSetting(drive, true, 3)
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(getAutoExtendSettings()[OLD]).toMatchObject({ enabled: false, months: 1 })
+    expect(getAutoExtendSettings()[drive]).toMatchObject({ enabled: true, months: 3 })
+  })
+
   it('never buys on a lagging chain', async () => {
     const lagging = makeBee({ reserve: { depth: 17, bucketDepth: 16, utilizationRatio: 1 }, lag: 500 })
 

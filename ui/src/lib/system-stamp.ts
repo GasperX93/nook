@@ -12,6 +12,9 @@ export const SYSTEM_STAMP_LABEL = 'nook-system'
 /** A replaced reserve: hidden, never used, runs out on its own (src/system-stamp.ts). */
 export const RETIRED_SYSTEM_STAMP_LABEL = 'nook-system-retired'
 
+/** The reserve is bought and extended by this many months (the server enforces it). */
+export const SYSTEM_STAMP_MONTHS = 1
+
 interface StampLike {
   batchID: string
   usable: boolean
