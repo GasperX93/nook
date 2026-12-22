@@ -63,7 +63,7 @@ import PropagationVisual from '../components/PropagationVisual'
 import { useDerivedKey } from '../hooks/useDerivedKey'
 import { useDriveMetadata } from '../hooks/useDriveMetadata'
 import { useSharedDrives } from '../hooks/useSharedDrives'
-import { isReserveBatch } from '../lib/system-stamp'
+import { classicDriveStamps, reclaimableIdSet } from '../lib/system-stamp'
 import { useUploadHistory, type DriveFolder, type UploadRecord } from '../hooks/useUploadHistory'
 import { republishDrive } from '../lib/republish'
 import {
@@ -3098,7 +3098,7 @@ export default function Drive() {
   // Setup finishes on xDAI alone, but a drive needs xBZZ (R6-4): say so up
   // front instead of letting "New drive" fail.
   const noBzz = wallet !== undefined && BigInt(wallet.bzzBalance || '0') === BigInt(0)
-  const { data: reclaimableData } = useReclaimableDrives()
+  const { data: reclaimableData, isError: reclaimableFailed, refetch: refetchReclaimable } = useReclaimableDrives()
   const {
     records,
     folders,
@@ -3334,10 +3334,30 @@ export default function Drive() {
   // Expired ones (#106) move out of the main list into a collapsed section.
   const reclaimableDrives = (reclaimableData ?? []).filter(d => d.expired !== true)
   const expiredDrives = (reclaimableData ?? []).filter(d => d.expired === true)
-  const reclaimableIds = new Set((reclaimableData ?? []).map(d => d.batchId))
   // Reclaimable batches render as their own cards; the system batch (#130,
   // "Identity & messages" in Settings) is not a drive at all.
-  const allStamps = (stamps ?? []).filter(s => !reclaimableIds.has(s.batchID.toLowerCase()) && !isReserveBatch(s))
+  // Until the deletable-drive list has loaded, a deletable drive can't be told
+  // from a normal one — and a normal upload or "Add space" on it damages it.
+  // So no normal drive is shown, opened or extended before then.
+  const drivesKnown = reclaimableData !== undefined
+  const allStamps = classicDriveStamps(stamps, reclaimableIdSet(reclaimableData))
+  const drivesNotLoaded = (
+    <div className="flex items-center gap-2 py-10 justify-center text-xs" style={{ color: 'rgb(var(--fg-muted))' }}>
+      {reclaimableFailed ? (
+        <>
+          Couldn’t load your drives.
+          <button onClick={() => void refetchReclaimable()} className="underline font-semibold">
+            Try again
+          </button>
+        </>
+      ) : (
+        <>
+          <RefreshCw size={14} className="animate-spin" />
+          Loading your drives…
+        </>
+      )}
+    </div>
+  )
   const driveCount = allStamps.length + reclaimableDrives.length
 
   function copyHash(id: string, hash: string) {
@@ -3382,9 +3402,10 @@ export default function Drive() {
   const updatingRecord = records.find(r => r.id === updatingId)
   // Search the unfiltered stamp list: Extend must also work for reclaimable
   // drives (top-up only changes TTL, the slot ledger is untouched)
-  const extendingStamp = showExtendModal
-    ? (stamps ?? []).find(s => s.batchID.toLowerCase() === showExtendModal.toLowerCase())
-    : null
+  const extendingStamp =
+    showExtendModal && drivesKnown
+      ? (stamps ?? []).find(s => s.batchID.toLowerCase() === showExtendModal.toLowerCase())
+      : null
   const extendingDeletable = Boolean(
     extendingStamp &&
     (reclaimableData ?? []).some(d => d.batchId.toLowerCase() === extendingStamp.batchID.toLowerCase()),
@@ -3510,7 +3531,9 @@ export default function Drive() {
               ))}
             </div>
           )
-        ) : stamps === undefined ? null : driveCount === 0 && expiredDrives.length === 0 ? (
+        ) : stamps === undefined ? null : !drivesKnown ? (
+          drivesNotLoaded
+        ) : driveCount === 0 && expiredDrives.length === 0 ? (
           /* Empty state */
           <div className="flex flex-col items-center justify-center py-20 gap-4 text-center">
             <div
@@ -3752,6 +3775,24 @@ export default function Drive() {
           <ExtendModal stamp={extendingStamp} deletable={extendingDeletable} onClose={() => setShowExtendModal(null)} />
         )}
       </>
+    )
+  }
+
+  // Opened by a link (/drive?open=, /drive?extend=) before the deletable-drive
+  // list has loaded: it may be a deletable drive, so the normal drive view
+  // (with its normal upload) must not show for it yet.
+  if (!drivesKnown) {
+    return (
+      <div className="p-6">
+        <button
+          onClick={() => setActiveDriveId(null)}
+          className="text-xs underline"
+          style={{ color: 'rgb(var(--fg-muted))' }}
+        >
+          ← All drives
+        </button>
+        {drivesNotLoaded}
+      </div>
     )
   }
 

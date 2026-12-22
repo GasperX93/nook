@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 
 import { useAddresses, useReclaimableDrives, useStamps } from '../api/queries'
 import { useDerivedKey } from './useDerivedKey'
-import { pickMessagingStamp } from '../lib/system-stamp'
+import { pickMessagingStamp, reclaimableIdSet } from '../lib/system-stamp'
 import { getPublishConsent } from '../lib/publish-consent'
 import { publishIdentity, restampIdentity } from '../notify/publish-identity'
 import { getIdentityStamp, isIdentityPublished, setIdentityStamp } from '../notify/storage'
@@ -51,7 +51,7 @@ export function useAutoPublish(): void {
 
     const address = signer.getAddress()
     const published = isIdentityPublished(address)
-    const pick = pickMessagingStamp(stamps, new Set((reclaimable ?? []).map(d => d.batchId)))
+    const pick = pickMessagingStamp(stamps, reclaimableIdSet(reclaimable))
 
     if (!pick) return
     const restamp =

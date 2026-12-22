@@ -15,7 +15,7 @@ import { useNavigate } from 'react-router-dom'
 
 import { useDerivedKey } from '../hooks/useDerivedKey'
 import { useAutoGrow, useDraftExpand, useDraftFormatting } from '../hooks/useDraftFormatting'
-import { pickMessagingStamp } from '../lib/system-stamp'
+import { pickMessagingStamp, reclaimableIdSet } from '../lib/system-stamp'
 import { hexToBytes } from '../lib/hex'
 import { REGISTRY_ADDRESS } from '../notify/constants'
 import {
@@ -155,7 +155,7 @@ export default function Messages({ initialContactId, hideContactList, hideThread
   }, [invitations, contacts])
 
   const { data: reclaimableForStamp } = useReclaimableDrives()
-  const stampId = pickMessagingStamp(stamps, new Set((reclaimableForStamp ?? []).map(d => d.batchId)))?.batchID ?? ''
+  const stampId = pickMessagingStamp(stamps, reclaimableIdSet(reclaimableForStamp))?.batchID ?? ''
   const selected = contacts.find(c => c.id === selectedId) ?? null
   const selectedThread = selected ? (threads[selected.id.toLowerCase()] ?? []) : []
   const hasInbound = selected ? hasInboundSince(selectedThread, selected.addedAt) : false
