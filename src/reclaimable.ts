@@ -469,13 +469,24 @@ async function writeBody(dest: string, data: UploadBody): Promise<number> {
   return statSync(dest).size
 }
 
+/**
+ * The last part of a name that came from the dashboard, as a plain file or
+ * folder name. `path.basename('..')` is `..`, which joined to a temp dir is
+ * the system temp folder itself — so `.`, `..` and empty names get the fallback.
+ */
+export function safeEntryName(raw: string, fallback: string): string {
+  const base = path.basename(String(raw ?? '').trim())
+
+  return !base || base === '.' || base === '..' ? fallback : base
+}
+
 export async function startUpload(batchId: string, fileName: string, data: UploadBody): Promise<UploadJob> {
   const entry = await requireAliveBatch(batchId)
   sweepOrphanTempDirs()
   // The temp file carries the real file name (inside a throwaway dir)
   // because etherchunk records the upload path in its registry.
   const dir = await mkdtemp(path.join(tmpdir(), 'nook-reclaimable-'))
-  const file = path.join(dir, path.basename(fileName))
+  const file = path.join(dir, safeEntryName(fileName, 'file'))
 
   try {
     if ((await writeBody(file, data)) === 0) throw new EmptyUploadError()
@@ -597,22 +608,39 @@ export function commitUploadStage(stageId: string, folderName: string): UploadJo
   if (stage.fileCount === 0) {
     throw new Error('Upload stage is empty')
   }
-  stages.delete(stageId)
-  const entry = requireRegisteredBatch(stage.batchId)
   // etherchunk records the directory path in its registry — give the staged
   // tree the real folder name so listings show it. If the renderer staged
   // paths already rooted in that folder, the dir exists; otherwise wrap.
-  const dirName = path.basename(folderName) || 'folder'
+  const dirName = safeEntryName(folderName, 'folder')
   const namedDir = path.join(stage.dir, dirName)
+
+  // The upload must stay inside the stage dir, whatever name was sent.
+  if (!namedDir.startsWith(stage.dir + path.sep)) {
+    throw new Error(`Invalid folder name: ${folderName}`)
+  }
+  stages.delete(stageId)
+  const entry = requireRegisteredBatch(stage.batchId)
   const staged = readdirSync(stage.dir)
+  const sameName = staged.includes(dirName) ? statSync(namedDir) : null
 
-  if (!(staged.length === 1 && staged[0] === dirName)) {
-    mkdirSync(namedDir, { recursive: true })
-
-    for (const item of staged) {
-      if (item !== dirName) {
-        renameSync(path.join(stage.dir, item), path.join(namedDir, item))
+  if (!(staged.length === 1 && sameName?.isDirectory())) {
+    if (sameName?.isDirectory()) {
+      for (const item of staged) {
+        if (item !== dirName) {
+          renameSync(path.join(stage.dir, item), path.join(namedDir, item))
+        }
       }
+    } else {
+      // Collect everything in a folder of its own first: a staged FILE with
+      // the folder's name would otherwise sit where the folder has to go.
+      const wrap = path.join(stage.dir, `.nook-wrap-${randomUUID()}`)
+
+      mkdirSync(wrap)
+
+      for (const item of staged) {
+        renameSync(path.join(stage.dir, item), path.join(wrap, item))
+      }
+      renameSync(wrap, namedDir)
     }
   }
 

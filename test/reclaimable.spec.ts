@@ -43,6 +43,7 @@ import {
   rebuildFreeBitmapIfMissing,
   removeExpiredDrive,
   renameReclaimableFolder,
+  safeEntryName,
   setEtherchunkModuleForTests,
   setValidityFetchForTests,
   startUpload,
@@ -467,6 +468,59 @@ describe('folder upload staging', () => {
 
     const opts = fake.upload.mock.calls[0][0]
     expect(opts.path.endsWith('/site')).toBe(true)
+  })
+
+  test.each(['..', '.', 'a/..', '../..', ' .. '])(
+    'commit with the folder name %p stays inside the stage dir',
+    async name => {
+      let uploadedPath = ''
+      const fake = makeFakeEtherchunk({
+        upload: jest.fn(async (opts: any): Promise<Buffer> => {
+          uploadedPath = opts.path
+
+          return Buffer.from(ROOT, 'hex')
+        }),
+      })
+      setEtherchunkModuleForTests(fake as any)
+
+      const { stageId } = await createUploadStage(BATCH)
+      await addFileToStage(stageId, 'a.txt', Buffer.from('a'))
+      await waitForJob(commitUploadStage(stageId, name).id)
+
+      // Uploaded: a folder inside the stage dir, never the temp folder itself.
+      expect(path.basename(uploadedPath)).toBe('folder')
+      expect(path.basename(path.dirname(uploadedPath)).startsWith('nook-reclaimable-stage-')).toBe(true)
+      expect(existsSync(path.join(tmpdir(), 'index.html'))).toBe(false)
+    },
+  )
+
+  test('commit works when a staged file has the same name as the folder', async () => {
+    let files: string[] = []
+    const fake = makeFakeEtherchunk({
+      upload: jest.fn(async (opts: any): Promise<Buffer> => {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        files = require('fs').readdirSync(opts.path).sort()
+
+        return Buffer.from(ROOT, 'hex')
+      }),
+    })
+    setEtherchunkModuleForTests(fake as any)
+
+    const { stageId } = await createUploadStage(BATCH)
+    await addFileToStage(stageId, 'notes', Buffer.from('a file called notes'))
+    await addFileToStage(stageId, 'other.txt', Buffer.from('b'))
+    const job = await waitForJob(commitUploadStage(stageId, 'notes').id)
+
+    expect(job.status).toBe('done')
+    expect(files).toEqual(['index.html', 'notes', 'other.txt'])
+  })
+
+  test('safeEntryName keeps a plain name and replaces . and ..', () => {
+    expect(safeEntryName('photo.jpg', 'file')).toBe('photo.jpg')
+    expect(safeEntryName('a/b/photo.jpg', 'file')).toBe('photo.jpg')
+    expect(safeEntryName('..', 'file')).toBe('file')
+    expect(safeEntryName('.', 'file')).toBe('file')
+    expect(safeEntryName('', 'file')).toBe('file')
   })
 
   test('commit generates a browseable index.html when the folder has none', async () => {
