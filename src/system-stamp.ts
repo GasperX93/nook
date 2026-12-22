@@ -145,11 +145,16 @@ export function reserveJustBoughtAt(now = Date.now()): number | null {
 }
 
 function buySettling(now = Date.now()): boolean {
-  const { buySentAt, boughtBatchId, boughtAt, boughtListed } = readState()
+  const { buySentAt, pendingBuy, boughtBatchId, boughtAt, boughtListed } = readState()
 
   if (reserveJustBoughtAt(now) !== null) return true
 
   if (buySentAt && now - buySentAt < BUY_SETTLE_MS) return true
+
+  // A purchase whose fate is unknown is watched for PENDING_BUY_GIVE_UP_MS;
+  // nothing is bought beside it for as long. (A restart clears the failure
+  // count that otherwise spaces the tries an hour apart.)
+  if (pendingBuy && now - pendingBuy.sentAt < PENDING_BUY_GIVE_UP_MS) return true
 
   return Boolean(boughtBatchId && !boughtListed && boughtAt && now - boughtAt < BOUGHT_UNLISTED_MS)
 }

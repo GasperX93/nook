@@ -315,10 +315,16 @@ function recordFailure(batchId: string, reason: string, pending?: PendingCharge)
   const entry = settings[batchId]
 
   if (!entry) return
+  logger.error(`auto-extend failed for ${batchId.slice(0, 8)}: ${reason}`)
+  const out = entry.lastFailure
+
+  // A later failure of another kind (the drive could not be read while Bee
+  // was starting, say) must not replace the note of an extension that is
+  // still out: without it the next pass would pay a second time.
+  if (!pending && out?.pending && Date.now() - out.at < PENDING_CHARGE_MS) return
   entry.lastFailure = { at: Date.now(), reason, ...(pending ? { pending } : {}) }
   settings[batchId] = entry
   saveSettings(settings)
-  logger.error(`auto-extend failed for ${batchId.slice(0, 8)}: ${reason}`)
 }
 
 /** The drive is gone from the chain: one bell notice, then auto-extend off. */

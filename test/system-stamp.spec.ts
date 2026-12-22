@@ -456,6 +456,20 @@ describe('replacing the reserve (0.7.2)', () => {
     }
   })
 
+  // A restart clears the failure count; the unanswered purchase is still watched.
+  it('a restart 45 minutes after an unanswered purchase does not buy a second reserve', async () => {
+    const bee = makeBee({})
+    const sentAt = Date.now() - 45 * 60_000
+
+    writeFileSync(
+      `${DATA}/system-stamp.json`,
+      JSON.stringify({ buySentAt: sentAt, pendingBuy: { sentAt, knownIds: [], amountPerChunk: '1' } }),
+    )
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.buys).toHaveLength(0)
+  })
+
   it('a refused purchase (4xx) leaves no note behind', async () => {
     const bee = makeBee({ buyStatus: 400 })
 

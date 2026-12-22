@@ -55,6 +55,7 @@ function makeBee(overrides: {
   freshTtl?: number
   topupStatus?: number
   topupThrows?: boolean
+  batchThrows?: boolean
 }) {
   const topups: string[] = []
   let batchReads = 0
@@ -83,6 +84,8 @@ function makeBee(overrides: {
     }
 
     if (path.startsWith('/batches/')) {
+      if (overrides.batchThrows) throw new Error('socket hang up')
+
       if (overrides.batchStatus) return new Response('{}', { status: overrides.batchStatus })
       batchReads += 1
       // Second read = the pre-payment re-check; freshTtl simulates a manual
@@ -409,6 +412,23 @@ describe('an extension Bee stopped waiting for', () => {
     await runExtendCheck(makeBee({ ttl: 5 * DAY, topupStatus: 504 }).fetch)
 
     setAutoExtendSetting(BATCH, true, 3)
+    expect(getAutoExtendSettings()[BATCH].lastFailure?.pending).toBeDefined()
+
+    const bee = makeBee({ ttl: 5 * DAY })
+
+    await runExtendCheck(bee.fetch)
+    expect(bee.topups).toHaveLength(0)
+  })
+
+  // E.g. three minutes after a restart, while Bee is still starting.
+  it.each([
+    ['the drive cannot be read', { batchStatus: 500 }],
+    ['the read throws', { batchThrows: true }],
+  ])('a later pass where %s does not end the hold', async (_name, how) => {
+    setAutoExtendSetting(BATCH, true, 1)
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, topupStatus: 504 }).fetch)
+
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, ...how }).fetch)
     expect(getAutoExtendSettings()[BATCH].lastFailure?.pending).toBeDefined()
 
     const bee = makeBee({ ttl: 5 * DAY })

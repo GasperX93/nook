@@ -519,6 +519,7 @@ describe('folder upload staging', () => {
     expect(safeEntryName('photo.jpg', 'file')).toBe('photo.jpg')
     expect(safeEntryName('a/b/photo.jpg', 'file')).toBe('photo.jpg')
     expect(safeEntryName('..', 'file')).toBe('file')
+    expect(safeEntryName('a/ ..', 'file')).toBe('file')
     expect(safeEntryName('.', 'file')).toBe('file')
     expect(safeEntryName('', 'file')).toBe('file')
   })

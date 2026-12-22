@@ -475,7 +475,7 @@ async function writeBody(dest: string, data: UploadBody): Promise<number> {
  * the system temp folder itself — so `.`, `..` and empty names get the fallback.
  */
 export function safeEntryName(raw: string, fallback: string): string {
-  const base = path.basename(String(raw ?? '').trim())
+  const base = path.basename(String(raw ?? '').trim()).trim()
 
   return !base || base === '.' || base === '..' ? fallback : base
 }
