@@ -466,6 +466,15 @@ async function checkOneBatch(
       return BigInt(0)
     }
 
+    // An extension whose fate is unknown is still out: paying now could pay
+    // twice. Wait until the drive shows it (handled above) or until it is old
+    // enough to be taken as lost.
+    if (entry.lastFailure?.pending && Date.now() - entry.lastFailure.at < PENDING_CHARGE_MS) {
+      logger.info(`auto-extend: ${batchId.slice(0, 8)} has an extension still out — not paying again yet`)
+
+      return BigInt(0)
+    }
+
     if (totalCost > bzzBalance) {
       recordFailure(batchId, `Not enough xBZZ (needs ~${costXbzz} xBZZ)`)
 
@@ -499,25 +508,39 @@ async function checkOneBatch(
       return BigInt(0)
     }
 
-    // Chain transaction — generous timeout, mined before Bee responds.
-    const topup = await beeFetch(`/stamps/topup/${batchId}/${amount.toString()}`, { method: 'PATCH' }, 180_000)
+    // What is put on record when the payment's fate is unknown: later passes
+    // hold off (above) and, once the drive shows it, record the charge.
+    const out: PendingCharge = {
+      driveLabel: label,
+      months: entry.months,
+      amountXbzz: costXbzz,
+      amountPlur: totalCost.toString(),
+      ttlBefore: fresh.ttl,
+    }
+    let topup: Response
+
+    try {
+      // Chain transaction — generous timeout, mined before Bee responds.
+      topup = await beeFetch(`/stamps/topup/${batchId}/${amount.toString()}`, { method: 'PATCH' }, 180_000)
+    } catch (error) {
+      // No answer at all (Bee stopped, the request was cut off): it may have
+      // been sent.
+      recordFailure(batchId, `No answer from the node (${String((error as Error)?.message ?? error)})`, out)
+
+      return BigInt(0)
+    }
 
     if (topup.status === 504) {
-      // Not failed: Bee stopped waiting after 120 s. The next pass reads the
-      // drive's time again before it pays, so this is not paid twice.
-      recordFailure(batchId, 'The extension is still being confirmed on the network', {
-        driveLabel: label,
-        months: entry.months,
-        amountXbzz: costXbzz,
-        amountPlur: totalCost.toString(),
-        ttlBefore: fresh.ttl,
-      })
+      // Not failed: Bee stopped waiting after 120 s.
+      recordFailure(batchId, 'The extension is still being confirmed on the network', out)
 
       return BigInt(0)
     }
 
     if (!topup.ok) {
-      recordFailure(batchId, `Extension transaction failed (${topup.status})`)
+      // 5xx: Bee answers 500 for errors it has no name for, also after the
+      // payment was sent (pending-purchase.ts) — unknown. 4xx: refused.
+      recordFailure(batchId, `Extension transaction failed (${topup.status})`, topup.status >= 500 ? out : undefined)
 
       return BigInt(0)
     }

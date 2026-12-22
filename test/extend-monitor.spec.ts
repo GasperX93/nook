@@ -53,6 +53,8 @@ function makeBee(overrides: {
   bzz?: string
   batchStatus?: number
   freshTtl?: number
+  topupStatus?: number
+  topupThrows?: boolean
 }) {
   const topups: string[] = []
   let batchReads = 0
@@ -75,7 +77,9 @@ function makeBee(overrides: {
     if (path.startsWith('/stamps/topup/')) {
       topups.push(path)
 
-      return new Response(JSON.stringify({ batchID: BATCH }), { status: 200 })
+      if (overrides.topupThrows) throw new Error('socket hang up')
+
+      return new Response(JSON.stringify({ batchID: BATCH }), { status: overrides.topupStatus ?? 200 })
     }
 
     if (path.startsWith('/batches/')) {
@@ -374,5 +378,66 @@ describe('an extension Bee stopped waiting for', () => {
 
   it('does not hours later — whatever extended the drive then was something else', () => {
     expect(pendingChargeLanded(pending, sentAt, 35 * DAY, sentAt + 3 * 60 * 60_000)).toBe(false)
+  })
+
+  // The drive still shows its old time on the next pass (not mined yet, or the
+  // node not caught up): a second payment would be a double charge.
+  it.each([
+    ['a 504', { topupStatus: 504 }],
+    ['a 500', { topupStatus: 500 }],
+    ['no answer', { topupThrows: true }],
+  ])('after %s the next pass does not pay again', async (_name, how) => {
+    setAutoExtendSetting(BATCH, true, 1)
+    const first = makeBee({ ttl: 5 * DAY, ...how })
+
+    await runExtendCheck(first.fetch)
+    expect(first.topups).toHaveLength(1)
+    expect(getAutoExtendSettings()[BATCH].lastFailure?.pending).toMatchObject({ months: 1, ttlBefore: 5 * DAY })
+
+    const second = makeBee({ ttl: 5 * DAY })
+
+    await runExtendCheck(second.fetch)
+    expect(second.topups).toHaveLength(0)
+    // Still shown as a failure: the drive is not extended yet.
+    expect(getAutoExtendFailures()).toHaveLength(1)
+  })
+
+  it('pays again once the unanswered extension is two hours old', async () => {
+    setAutoExtendSetting(BATCH, true, 1)
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, topupStatus: 504 }).fetch)
+
+    const later = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60_000 + 1)
+    const bee = makeBee({ ttl: 5 * DAY })
+
+    try {
+      await runExtendCheck(bee.fetch)
+    } finally {
+      later.mockRestore()
+    }
+    expect(bee.topups).toHaveLength(1)
+    expect(getAutoExtendFailures()).toHaveLength(0)
+  })
+
+  it('a refusal (4xx) is not held: the next pass tries again', async () => {
+    setAutoExtendSetting(BATCH, true, 1)
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, topupStatus: 400 }).fetch)
+    expect(getAutoExtendSettings()[BATCH].lastFailure?.pending).toBeUndefined()
+
+    const bee = makeBee({ ttl: 5 * DAY })
+
+    await runExtendCheck(bee.fetch)
+    expect(bee.topups).toHaveLength(1)
+  })
+
+  it('records the charge when the drive shows the extension on a later pass', async () => {
+    setAutoExtendSetting(BATCH, true, 1)
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, topupThrows: true }).fetch)
+
+    const bee = makeBee({ ttl: 35 * DAY })
+
+    await runExtendCheck(bee.fetch)
+    expect(bee.topups).toHaveLength(0)
+    expect(getAutoExtendFailures()).toHaveLength(0)
+    expect(loadNotifications().filter(n => n.type === 'charge-executed')).toHaveLength(1)
   })
 })

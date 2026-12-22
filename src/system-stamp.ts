@@ -52,7 +52,7 @@ export const RETIRED_SYSTEM_STAMP_LABEL = 'nook-system-retired'
 const WALLET_FLOOR_PLUR = BigInt('5000000000000000') // 0.5 BZZ
 
 const CHECK_INTERVAL_MS = 60_000
-/** Once a reserve works, a note of an unanswered purchase older than this is dropped. */
+/** A note of an unanswered purchase older than this is dropped (see where it is used). */
 const PENDING_BUY_GIVE_UP_MS = 60 * 60_000
 
 /** First check once Bee has had time to come up and (maybe) sync postage. */
@@ -301,6 +301,14 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
 
         return 'bought'
       }
+
+      // Never listed: once the note is old and the node's view of the chain
+      // is current, the purchase did not go through. Dropped, so it can't
+      // claim someone else's `recovered` batch later (after three failed
+      // tries nothing else would ever replace it).
+      if (Date.now() - state.pendingBuy.sentAt >= PENDING_BUY_GIVE_UP_MS && (await chainNearTip(beeFetch))) {
+        writeState({ pendingBuy: undefined })
+      }
     }
 
     // Bought (or being bought) moments ago but not listed yet — never buy twice.
@@ -405,7 +413,11 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
     }
 
     if (!buyRes.ok) {
-      writeState({ buySentAt: undefined, pendingBuy: undefined })
+      // 4xx: Bee refused, nothing was sent. 5xx: unknown — Bee answers 500 for
+      // every error it has no name for, also after the payment was sent (the
+      // same rule as purchaseOutcome in pending-purchase.ts), so the notes stay
+      // and hold off a second purchase like for no answer.
+      if (buyRes.status < 500) writeState({ buySentAt: undefined, pendingBuy: undefined })
       recordBuyFailure(failures, String(buyRes.status), state.buyStoppedNotified)
 
       return 'failed'
@@ -421,6 +433,24 @@ export async function runSystemStampCheck(beeFetch: BeeFetch = realBeeFetch): Pr
     return 'failed'
   } finally {
     inFlight = false
+  }
+}
+
+/** The node's view of the chain is current (a missing batch is then really missing). */
+async function chainNearTip(beeFetch: BeeFetch): Promise<boolean> {
+  try {
+    const res = await beeFetch('/chainstate')
+
+    if (!res.ok) return false
+    const chain = (await res.json()) as { chainTip?: number; block?: number }
+
+    return (
+      typeof chain.chainTip === 'number' &&
+      typeof chain.block === 'number' &&
+      chain.chainTip - chain.block < TRUSTED_CHAIN_LAG_BLOCKS
+    )
+  } catch {
+    return false
   }
 }
 
