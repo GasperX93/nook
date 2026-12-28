@@ -468,13 +468,13 @@ export function FileListHeader({
   return (
     <div className="px-2 h-8 flex items-center gap-3 border-b" style={{ borderColor: 'rgb(var(--border))' }}>
       <span className="w-6 shrink-0" aria-hidden="true" />
-      <span className="flex-1 min-w-0">
+      <span className="flex items-center flex-1 min-w-0">
         <SortButton label="Name" column="name" choice={choice} onPick={onPick} />
       </span>
-      <span className="hidden sm:flex justify-end w-[4.5rem] shrink-0">
+      <span className="hidden sm:flex items-center justify-end w-[4.5rem] shrink-0">
         <SortButton label="Size" column="size" choice={choice} onPick={onPick} />
       </span>
-      <span className="flex justify-end w-[12.5rem] shrink-0">
+      <span className="flex items-center justify-end w-[12.5rem] shrink-0">
         <SortButton label="Uploaded" column="uploaded" choice={choice} onPick={onPick} />
       </span>
       <span className="shrink-0" style={{ width: actionsWidth }} aria-hidden="true" />
