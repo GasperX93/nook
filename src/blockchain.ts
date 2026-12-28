@@ -61,6 +61,37 @@ export async function sendNativeTransaction(
   return { transaction, receipt }
 }
 
+/**
+ * The most xDAI a wallet can send in one transfer: everything, less the most
+ * the transfer itself can cost at these fees. Throws when the fee is not covered.
+ */
+export function maxSendable(balance: BigNumber, maxFeePerGas: BigNumber, gasLimit: BigNumber): BigNumber {
+  const value = balance.sub(maxFeePerGas.mul(gasLimit))
+
+  if (value.lte(0)) throw new Error('INSUFFICIENT_FUNDS: the balance does not cover the network fee')
+
+  return value
+}
+
+/**
+ * Send all the wallet's xDAI. The amount is worked out here, from the balance
+ * and the fee at this moment — a "max" typed into the dashboard was the whole
+ * balance, which left nothing for the fee.
+ */
+export async function sendNativeMax(privateKey: string, to: string, blockchainRpcEndpoint: string) {
+  const signer = await makeReadySigner(privateKey, blockchainRpcEndpoint)
+  const provider = signer.provider as providers.JsonRpcProvider
+  const fees = await feeOverrides(provider)
+  const from = await signer.getAddress()
+  // A contract (a Safe, say) needs more than the 21 000 of a plain transfer.
+  const gasLimit = await provider.estimateGas({ from, to, value: 1 })
+  const value = maxSendable(await provider.getBalance(from), fees.maxFeePerGas, gasLimit)
+  const transaction = await signer.sendTransaction({ to, value, gasLimit, ...fees })
+  const receipt = await transaction.wait(1)
+
+  return { transaction, receipt }
+}
+
 export async function sendBzzTransaction(privateKey: string, to: string, value: string, blockchainRpcEndpoint: string) {
   const signer = await makeReadySigner(privateKey, blockchainRpcEndpoint)
   const fees = await feeOverrides(signer.provider as providers.JsonRpcProvider)

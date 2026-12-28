@@ -10,8 +10,6 @@ import serve from 'koa-static'
 import * as path from 'path'
 import { Readable } from 'stream'
 
-import { ethers } from 'ethers'
-
 import PACKAGE_JSON from '../package.json'
 import { isApiKey } from './api-key'
 import {
@@ -20,6 +18,7 @@ import {
   isNotifyCalldata,
   redeemGiftCode,
   sendBzzTransaction,
+  sendNativeMax,
   sendNativeTransaction,
   sendRegistryNotification,
 } from './blockchain'
@@ -75,6 +74,7 @@ import { getWalletActivity } from './wallet-activity'
 import { getStatus } from './status'
 import { resetCrashLoop } from './supervisor'
 import { fetchWithTimeout } from './fetch-timeout'
+import { parseChequebookAmount, parseWithdrawRequest } from './withdraw-request'
 import { isBatchDepth, isCollectionPath, isPlainObject, isPositiveAmount, isSwarmReference } from './input-checks'
 import { writeFeedUpdate } from './feed-update'
 import { changeDriveData, importDriveData, loadDriveStore, parseOps, type DriveImport } from './drive-data'
@@ -1300,29 +1300,25 @@ export function runServer() {
   })
 
   router.post('/withdraw', async context => {
-    const { token, amount, to } = context.request.body as { token: string; amount: string; to: string }
+    const request = parseWithdrawRequest(context.request.body)
 
-    if (!token || !amount || !to) {
+    if ('error' in request) {
       context.status = 400
-      context.body = { message: 'token, amount, and to are required' }
+      context.body = { message: request.error }
 
       return
     }
-
-    if (!ethers.utils.isAddress(to)) {
-      context.status = 400
-      context.body = { message: 'Invalid destination address' }
-
-      return
-    }
+    const { to } = request
     const blockchainRpcEndpoint = nookRpcUrl()
     const privateKeyString = await getPrivateKey()
 
     try {
       const result =
-        token === 'bzz'
-          ? await sendBzzTransaction(privateKeyString, to, amount, blockchainRpcEndpoint)
-          : await sendNativeTransaction(privateKeyString, to, amount, blockchainRpcEndpoint)
+        request.token === 'bzz'
+          ? await sendBzzTransaction(privateKeyString, to, request.amount, blockchainRpcEndpoint)
+          : request.max
+            ? await sendNativeMax(privateKeyString, to, blockchainRpcEndpoint)
+            : await sendNativeTransaction(privateKeyString, to, request.amount, blockchainRpcEndpoint)
 
       context.body = { success: true, txHash: result.transaction.hash }
     } catch (error) {
@@ -1345,11 +1341,11 @@ export function runServer() {
   })
 
   router.post('/chequebook-withdraw', async context => {
-    const { amount } = context.request.body as { amount: string }
+    const requested = parseChequebookAmount(context.request.body)
 
-    if (!amount) {
+    if (requested === null) {
       context.status = 400
-      context.body = { message: 'amount is required' }
+      context.body = { message: 'amount must be a whole number above zero' }
 
       return
     }
@@ -1357,7 +1353,6 @@ export function runServer() {
     try {
       const result = await makeBee().chequebook.getBalance()
       const available = result.availableBalance.toPLURBigInt()
-      const requested = BigInt(amount)
 
       if (requested > available) {
         context.status = 400
@@ -1371,7 +1366,8 @@ export function runServer() {
 
       if (beePassword) headers.Authorization = `Bearer ${beePassword}`
 
-      const res = await fetch(`http://127.0.0.1:1633/chequebook/withdraw?amount=${amount}`, {
+      // The checked number, not the text that was sent.
+      const res = await fetch(`http://127.0.0.1:1633/chequebook/withdraw?amount=${requested.toString()}`, {
         method: 'POST',
         headers,
       })

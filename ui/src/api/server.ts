@@ -195,6 +195,10 @@ export const serverApi = {
   withdraw: async (token: 'bzz' | 'dai', amount: string, to: string) =>
     serverPost<{ success: boolean; txHash: string }>('/withdraw', { token, amount, to }),
 
+  /** All the wallet's xDAI: the server takes the balance less the fee at the moment it sends. */
+  withdrawAllDai: async (to: string) =>
+    serverPost<{ success: boolean; txHash: string }>('/withdraw', { token: 'dai', max: true, to }),
+
   /** First-contact ping on the swarm-notify registry, signed + paid by the node wallet. Resolves once confirmed. */
   notifyPing: async (data: string) => serverPost<{ success: boolean; txHash: string }>('/notify-ping', { data }),
 
