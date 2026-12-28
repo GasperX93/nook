@@ -68,12 +68,34 @@ function formatUnits(value: bigint, divisor: bigint): string {
   return (Number((value * BigInt(10000)) / divisor) / 10_000).toFixed(4)
 }
 
-function readNodeWalletAddress(): string {
-  const swarmKey = JSON.parse(readFileSync(getPath(join('data-dir', 'keys', 'swarm.key')), 'utf-8')) as {
-    address: string
-  }
+/** The node wallet's address; null while Bee has not written `swarm.key` yet (or it cannot be read). */
+function readNodeWalletAddress(): string | null {
+  try {
+    const swarmKey = JSON.parse(readFileSync(getPath(join('data-dir', 'keys', 'swarm.key')), 'utf-8')) as {
+      address?: unknown
+    }
 
-  return `0x${swarmKey.address}`.toLowerCase()
+    return typeof swarmKey.address === 'string' ? `0x${swarmKey.address}`.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+/** The xBZZ token on Gnosis. A token's name is free text — anyone can deploy another "BZZ". */
+const BZZ_TOKEN_ADDRESS = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da'
+
+/**
+ * Is this transfer one of xBZZ? Decided by the token's contract address when
+ * the explorer gives one (Blockscout v2 calls it `address_hash` or `address`,
+ * by version); only an answer without any address falls back to the symbol.
+ */
+export function isBzzTransfer(token: ExplorerTransfer['token'] | undefined): boolean {
+  if (!token) return false
+  const address = token.address_hash ?? token.address
+
+  if (typeof address === 'string' && address) return address.toLowerCase() === BZZ_TOKEN_ADDRESS
+
+  return token.symbol === 'BZZ'
 }
 
 // ─── Ledger labels ───────────────────────────────────────────────────────────
@@ -258,7 +280,7 @@ interface ExplorerTransfer {
   tx_hash?: string
   timestamp: string
   total: { value: string }
-  token: { symbol: string }
+  token: { symbol: string; address_hash?: string; address?: string }
   from: { hash: string }
   to: { hash: string } | null
 }
@@ -290,6 +312,8 @@ export async function getWalletActivity(
   const ledger = ledgerEntries()
 
   try {
+    if (!address) throw new Error('the node wallet has no address yet')
+
     const [txRes, transferRes] = await Promise.all([
       fetchFn(`${EXPLORER_API}/addresses/${address}/transactions`),
       fetchFn(`${EXPLORER_API}/addresses/${address}/token-transfers`),
@@ -306,7 +330,7 @@ export async function getWalletActivity(
     const rows: ActivityRow[] = []
 
     for (const t of transfers) {
-      if (t.token?.symbol !== 'BZZ') continue
+      if (!isBzzTransfer(t.token)) continue
       const value = BigInt(t.total.value)
       const at = Date.parse(t.timestamp)
       const direction = t.from.hash.toLowerCase() === address ? 'out' : 'in'
@@ -380,7 +404,7 @@ export async function getWalletActivity(
 
     return data
   } catch (error) {
-    logger.info(`wallet-activity: explorer unreachable (${error}) — serving ledger-only`)
+    logger.info(`wallet-activity: no explorer data (${error}) — serving ledger-only`)
 
     // Ledger-only fallback: what Nook itself recorded, no hashes.
     const rows: ActivityRow[] = ledger
