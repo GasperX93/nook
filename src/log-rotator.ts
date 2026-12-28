@@ -37,6 +37,8 @@ export class RotatingLogWriter {
   private stream: WriteStream | null = null
   private bytes = 0
   private rotating = false
+  /** Settles when the rotation in flight has reopened the file and written what it held back. */
+  private rotation: Promise<void> | null = null
   private pending: Buffer[] = []
   private pendingBytes = 0
   private closed = false
@@ -101,7 +103,9 @@ export class RotatingLogWriter {
 
     if (!this.stream || this.stream.destroyed) return
 
-    if (this.bytes + buf.length > this.maxBytes) {
+    // An empty file takes the chunk whatever its size: rotating for one that
+    // is larger than the cap by itself would rotate again, and again, for good.
+    if (this.bytes > 0 && this.bytes + buf.length > this.maxBytes) {
       this.rotate(buf)
 
       return
@@ -117,10 +121,19 @@ export class RotatingLogWriter {
     this.pending = [firstPending]
     this.pendingBytes = firstPending.length
 
+    let rotationDone: () => void = () => undefined
+
+    this.rotation = new Promise<void>(resolve => {
+      rotationDone = resolve
+    })
+
     let finished = false
     const shiftAndReopen = () => {
       if (finished) return
       finished = true
+      this.rotation = null
+      // After everything below (also when it returns early): close() waits on this.
+      queueMicrotask(rotationDone)
 
       // Closed while the rotation was in flight — do not resurrect the writer.
       if (this.closed) {
@@ -171,6 +184,10 @@ export class RotatingLogWriter {
 
   /** Flush and close. Returns once the active stream has fully closed. */
   async close(): Promise<void> {
+    // A rotation in flight holds lines back in memory; closing now would drop
+    // them (the last lines before a shutdown). Wait for it — and for one that
+    // writing those lines starts.
+    while (this.rotation) await this.rotation
     this.closed = true
     const stream = this.stream
     this.stream = null
