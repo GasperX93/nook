@@ -75,6 +75,7 @@ import { getWalletActivity } from './wallet-activity'
 import { getStatus } from './status'
 import { resetCrashLoop } from './supervisor'
 import { fetchWithTimeout } from './fetch-timeout'
+import { isBatchDepth, isCollectionPath, isPlainObject, isPositiveAmount, isSwarmReference } from './input-checks'
 import { writeFeedUpdate } from './feed-update'
 import { changeDriveData, importDriveData, loadDriveStore, parseOps, type DriveImport } from './drive-data'
 import { changeAccess, driveHead, grantAccess, uploadActMetadata, type ActBee } from './act-head'
@@ -459,7 +460,15 @@ export function runServer() {
     }
   })
   router.post('/config', context => {
-    writeConfigYaml(context.request.body as Record<string, string>)
+    // A string or an array would be written into config.yaml key by key.
+    if (!isPlainObject(context.request.body)) {
+      context.status = 400
+      context.body = { message: 'The config change must be an object of settings' }
+
+      return
+    }
+
+    writeConfigYaml(context.request.body)
     context.body = readConfigYaml()
   })
   router.get('/config', context => {
@@ -617,9 +626,11 @@ export function runServer() {
       autoExtendMonths?: number
     }
 
-    if (!amount || !depth) {
+    // Checked before anything is sent or noted: a malformed amount used to fail
+    // inside the purchase and was answered like a payment of unknown fate.
+    if (!isPositiveAmount(amount) || !isBatchDepth(depth)) {
       context.status = 400
-      context.body = { message: 'amount and depth are required' }
+      context.body = { message: 'amount (a whole number above zero) and depth (17 or more) are required' }
 
       return
     }
@@ -679,14 +690,14 @@ export function runServer() {
       autoExtendMonths?: number
     }
 
-    if (!amount || !depth) {
+    if (!isPositiveAmount(amount) || !isBatchDepth(depth)) {
       context.status = 400
-      context.body = { message: 'amount and depth are required' }
+      context.body = { message: 'amount (a whole number above zero) and depth are required' }
 
       return
     }
 
-    if (!Number.isInteger(depth) || depth < MIN_RECLAIMABLE_DEPTH) {
+    if (depth < MIN_RECLAIMABLE_DEPTH) {
       context.status = 400
       context.body = { message: `Reclaimable drives require depth ${MIN_RECLAIMABLE_DEPTH} or higher` }
 
@@ -1112,6 +1123,17 @@ export function runServer() {
       return
     }
 
+    // Both end up in a URL to Bee, sent with Bee's password. A route parameter
+    // arrives decoded, so without this `..%2F..%2Fwallet` would leave /bzz/.
+    const queryPath = context.query.path
+
+    if (!isSwarmReference(hash) || (typeof queryPath === 'string' && !isCollectionPath(queryPath))) {
+      context.status = 400
+      context.body = { message: 'Not a valid address or file path' }
+
+      return
+    }
+
     try {
       const beePassword = readConfigYaml().password as string | undefined
       const headers: Record<string, string> = {
@@ -1129,13 +1151,15 @@ export function runServer() {
       if (filePath) {
         const encoded = filePath.split('/').map(encodeURIComponent).join('/')
 
-        response = await fetch(`http://127.0.0.1:1633/bzz/${hash}/${encoded}`, { headers, redirect: 'follow' })
+        response = await actTransferFetch(`http://127.0.0.1:1633/bzz/${hash}/${encoded}`, headers)
       } else {
         // Try /bzz first (files/collections), then /bytes (raw data like metadata)
-        response = await fetch(`http://127.0.0.1:1633/bzz/${hash}/`, { headers, redirect: 'follow' })
+        response = await actTransferFetch(`http://127.0.0.1:1633/bzz/${hash}/`, headers)
 
         if (!response.ok) {
-          response = await fetch(`http://127.0.0.1:1633/bytes/${hash}`, { headers })
+          // The first answer is not read: let go of it, or its connection stays open.
+          await response.body?.cancel().catch((): void => undefined)
+          response = await actTransferFetch(`http://127.0.0.1:1633/bytes/${hash}`, headers)
         }
       }
 
@@ -1433,6 +1457,21 @@ function beeStatus(error: unknown): number | undefined {
 }
 
 /** The Bee calls that move an encrypted drive's ACT head (act-head.ts). Bee's ACT endpoints need the API password. */
+// Time limits for the encrypted-drive calls, which had none: a Bee that hangs
+// left the request (and the dashboard's spinner) waiting for ever. The same
+// two limits as the /bee-api proxy: short for a control call, long for a
+// file's bytes (the limit covers the whole transfer, not only the first byte).
+const ACT_CONTROL_TIMEOUT_MS = 5 * 60_000
+const ACT_TRANSFER_TIMEOUT_MS = 60 * 60_000
+
+async function actControlFetch(url: string, options: RequestInit = {}): Promise<Response> {
+  return fetchWithTimeout(url, options, ACT_CONTROL_TIMEOUT_MS)
+}
+
+async function actTransferFetch(url: string, headers: Record<string, string>): Promise<Response> {
+  return fetchWithTimeout(url, { headers, redirect: 'follow' }, ACT_TRANSFER_TIMEOUT_MS)
+}
+
 function makeActBee(): ActBee {
   const authHeaders = (): Record<string, string> => {
     const beePassword = readConfigYaml().password as string | undefined
@@ -1442,7 +1481,7 @@ function makeActBee(): ActBee {
 
   return {
     async createGrantees(stampId, grantees, historyRef) {
-      const response = await fetch('http://127.0.0.1:1633/grantee', {
+      const response = await actControlFetch('http://127.0.0.1:1633/grantee', {
         method: 'POST',
         headers: {
           ...authHeaders(),
@@ -1457,12 +1496,14 @@ function makeActBee(): ActBee {
         const errBody = await response.text().catch(() => '')
         throw new BeeHttpError(`Create grantees failed: ${response.status} ${errBody}`, response.status)
       }
-      const result = (await response.json()) as { ref: string; historyref: string }
+      const result = (await response.json()) as { ref?: string; historyref?: string }
+      const newHistoryRef = response.headers.get('swarm-act-history-address') || result.historyref
 
-      return {
-        ref: result.ref,
-        historyRef: response.headers.get('swarm-act-history-address') ?? result.historyref ?? '',
-      }
+      // An empty history kept as the drive's head would cut the chain for
+      // everyone who has access — fail here, like patchGrantees does.
+      if (!result.ref || !newHistoryRef) throw new Error('Bee returned no grantee list or history')
+
+      return { ref: result.ref, historyRef: newHistoryRef }
     },
     // Plain fetch, not bee-js: Bee 2.8.4 answers with an 81-byte list reference
     // (#5744), which Nook keeps and passes on as a plain string. bee-js 14 has
@@ -1470,7 +1511,7 @@ function makeActBee(): ActBee {
     // after Bee had already made the change.
     async patchGrantees(stampId, granteeRef, historyRef, add, revoke) {
       const keys = (list?: string[]) => (list ?? []).map(key => new PublicKey(key).toCompressedHex())
-      const response = await fetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
+      const response = await actControlFetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
         method: 'PATCH',
         headers: {
           ...authHeaders(),
@@ -1492,7 +1533,7 @@ function makeActBee(): ActBee {
       return { ref: result.ref, historyRef: result.historyref }
     },
     async listGrantees(granteeRef) {
-      const response = await fetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
+      const response = await actControlFetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
         headers: authHeaders(),
       })
 
@@ -1506,7 +1547,7 @@ function makeActBee(): ActBee {
       return keys.map(key => new PublicKey(key).toString())
     },
     async uploadActBytes(stampId, data, historyRef) {
-      const response = await fetch('http://127.0.0.1:1633/bytes', {
+      const response = await actControlFetch('http://127.0.0.1:1633/bytes', {
         method: 'POST',
         headers: {
           ...authHeaders(),
