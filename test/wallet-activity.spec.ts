@@ -178,6 +178,22 @@ describe('wallet activity without the block explorer', () => {
     expect(calls.length).toBe(asked)
   })
 
+  it('a chain that cannot be read is not asked again right away', async () => {
+    let asked = 0
+    const down: RpcCall = async () => {
+      asked++
+      throw new Error('rpc down')
+    }
+
+    expect((await getWalletActivity(explorer({ fail: true }), undefined, { rpc: down })).source).toBe('ledger')
+    const first = asked
+
+    expect((await getWalletActivity(explorer({ fail: true }), undefined, { rpc: down, fresh: true })).source).toBe(
+      'ledger',
+    )
+    expect(asked).toBe(first)
+  })
+
   it('an RPC that refuses even the smallest window: Nook’s own records', async () => {
     const activity = await getWalletActivity(explorer({ fail: true }), undefined, {
       rpc: chain([], { maxRange: 10 }),

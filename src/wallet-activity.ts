@@ -414,7 +414,9 @@ export async function getWalletActivity(
     // Second source: the chain itself, for xBZZ. Kept for a few minutes — it
     // costs a dozen RPC requests, and the dashboard asks every few seconds
     // after funds move.
-    if (address) {
+    // A chain read that failed is not tried again for a few minutes either:
+    // each try is up to a dozen requests through the relay Bee also uses.
+    if (address && !(chainFailedAt !== null && Date.now() - chainFailedAt < CHAIN_CACHE_MS)) {
       const keepMs = opts.fresh ? CHAIN_FRESH_MS : CHAIN_CACHE_MS
 
       if (chainCache && chainCache.address === address && Date.now() - chainCache.at < keepMs) return chainCache.data
@@ -428,6 +430,7 @@ export async function getWalletActivity(
         chainLogged = true
         ledgerLogged = false
         chainCache = { at: Date.now(), address, data }
+        chainFailedAt = null
 
         return data
       } catch (chainError) {
@@ -438,6 +441,7 @@ export async function getWalletActivity(
         }
         ledgerLogged = true
         chainLogged = false
+        chainFailedAt = Date.now()
       }
     }
 
@@ -467,6 +471,7 @@ let chainCache: { at: number; address: string; data: WalletActivity } | null = n
 // Said once per change of source, not on every request.
 let chainLogged = false
 let ledgerLogged = false
+let chainFailedAt: number | null = null
 
 async function chainActivity(
   address: string,
@@ -503,6 +508,7 @@ async function chainActivity(
 export function resetActivityCacheForTests(): void {
   cache = null
   chainCache = null
+  chainFailedAt = null
   chainLogged = false
   ledgerLogged = false
 }

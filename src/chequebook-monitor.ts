@@ -86,7 +86,7 @@ export function pauseChequebookRefill(ms = MANUAL_WITHDRAW_PAUSE_MS): void {
 
 export function resetChequebookMonitorForTests(): void {
   depositSentAt = null
-  pendingDeposit = null
+  pendingDeposits = []
   cooldownLogged = false
   pausedUntil = 0
   pauseLogged = false
@@ -111,7 +111,7 @@ export const DEPOSIT_RECEIPT_WAIT_MS = 30 * 60_000
  * not by Bee's pending list (it kept a cancelled transaction). In memory: a
  * restart in between loses the notice, never the deposit.
  */
-let pendingDeposit: { hash: string; amountPlur: bigint; sentAt: number } | null = null
+let pendingDeposits: { hash: string; amountPlur: bigint; sentAt: number }[] = []
 
 /** `true` mined and succeeded, `false` mined and reverted, `null` no receipt yet (or the chain could not be asked). */
 async function depositMined(hash: string): Promise<boolean | null> {
@@ -138,20 +138,25 @@ async function depositMined(hash: string): Promise<boolean | null> {
 }
 
 async function reportDepositWhenConfirmed(): Promise<void> {
-  const deposit = pendingDeposit
+  // Usually one; a second can be sent while the first still waits.
+  for (const deposit of [...pendingDeposits]) await reportOneDeposit(deposit)
+}
 
-  if (!deposit) return
+async function reportOneDeposit(deposit: (typeof pendingDeposits)[number]): Promise<void> {
+  const settled = () => {
+    pendingDeposits = pendingDeposits.filter(d => d !== deposit)
+  }
   const mined = await depositMined(deposit.hash)
 
   if (mined === null) {
     if (Date.now() - deposit.sentAt >= DEPOSIT_RECEIPT_WAIT_MS) {
-      pendingDeposit = null
+      settled()
       logger.warn(`Chequebook deposit ${deposit.hash} has no receipt after 30 minutes — not reported`)
     }
 
     return
   }
-  pendingDeposit = null
+  settled()
 
   if (!mined) {
     logger.warn(`Chequebook deposit ${deposit.hash} failed on the chain — not reported`)
@@ -283,7 +288,7 @@ export async function checkAndFundChequebook() {
     // Reported once the chain confirms it (below), not now: "sent" is not
     // "arrived" — a deposit can be dropped or replaced after Bee answered.
     if (typeof sent?.transactionHash === 'string' && TX_HASH.test(sent.transactionHash)) {
-      pendingDeposit = { hash: sent.transactionHash, amountPlur: depositAmount, sentAt: Date.now() }
+      pendingDeposits.push({ hash: sent.transactionHash, amountPlur: depositAmount, sentAt: Date.now() })
       logger.info(`Chequebook deposit sent (${sent.transactionHash})`)
     } else {
       logger.warn('Chequebook deposit sent, but Bee gave no transaction hash — it will not be reported')
