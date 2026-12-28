@@ -50,6 +50,15 @@ export function formatLogMessage(info: Logform.TransformableInfo): string {
   return message.replace(/\n/g, '\\n')
 }
 
+/**
+ * The address without its query: the dashboard is opened as
+ * /dashboard/?v=<API key>, and the key must not end up in the log file.
+ * No route needs its query in the log to be told apart.
+ */
+export function pathWithoutQuery(path: unknown): string {
+  return typeof path === 'string' ? path.split('?')[0] : ''
+}
+
 export function subscribeLogServerRequests(server: Server): void {
   const stats = requestStats(server)
   stats.on('complete', details => {
@@ -64,7 +73,7 @@ export function subscribeLogServerRequests(server: Server): void {
       method,
       size: bytes,
       status,
-      uri: path,
+      uri: pathWithoutQuery(path),
       'user-agent': raw.headers['user-agent'],
     })
   })

@@ -17,10 +17,9 @@ import { useEffect, useRef, useState } from 'react'
 import '@rainbow-me/rainbowkit/styles.css'
 import '@upcoming/multichain-widget/styles.css'
 import { MultichainWidget } from '@upcoming/multichain-widget'
-import { weiToDai, plurToBzz } from '../api/bee'
-
-const PLUR_PER_BZZ = 10n ** 16n
-const WEI_PER_DAI = 10n ** 18n
+import { beeApi, weiToDai, plurToBzz } from '../api/bee'
+import { waitUntil } from '../lib/amount'
+import { planWithdraw } from '../lib/withdraw-plan'
 import { api } from '../api/client'
 import { serverApi } from '../api/server'
 import { useAddresses, useBeeHealth, useChequebookBalance, useWallet } from '../api/queries'
@@ -88,6 +87,8 @@ export default function Wallet() {
   }
   const [withdrawToken, setWithdrawToken] = useState<'bzz' | 'dai'>('bzz')
   const [withdrawAmount, setWithdrawAmount] = useState('')
+  // What the Max button last put into the amount field (null: it was not used).
+  const [maxText, setMaxText] = useState<string | null>(null)
   const [withdrawTo, setWithdrawTo] = useState('')
   const [withdrawing, setWithdrawing] = useState(false)
   const [withdrawError, setWithdrawError] = useState<string | null>(null)
@@ -141,33 +142,53 @@ export default function Wallet() {
     setWithdrawDone(false)
 
     try {
-      const raw = parseFloat(withdrawAmount)
+      const plan = planWithdraw({
+        token: withdrawToken,
+        text: withdrawAmount,
+        // Still what the Max button put there → the exact maximum, not the 4 shown decimals.
+        isMax: maxText !== null && withdrawAmount === maxText,
+        walletPlur: wallet ? BigInt(wallet.bzzBalance) : 0n,
+        chequebookPlur: chequebook ? BigInt(chequebook.availableBalance) : 0n,
+      })
 
-      if (isNaN(raw) || raw <= 0) throw new Error('Enter a valid amount')
+      if ('error' in plan) throw new Error(plan.error)
 
-      const unit = withdrawToken === 'bzz' ? PLUR_PER_BZZ : WEI_PER_DAI
-      const amountSmallest = (BigInt(Math.floor(raw * 1e8)) * unit) / 100_000_000n
+      let txHash: string
 
-      // For BZZ: if amount exceeds wallet balance, pull deficit from chequebook first
-      if (withdrawToken === 'bzz' && wallet) {
-        const walletPlur = BigInt(wallet.bzzBalance)
+      if (plan.token === 'dai') {
+        txHash = (
+          plan.all
+            ? await serverApi.withdrawAllDai(withdrawTo)
+            : await serverApi.withdraw('dai', plan.amount.toString(), withdrawTo)
+        ).txHash
+      } else {
+        // More than the wallet holds: the rest moves over from the bandwidth balance first.
+        if (plan.fromChequebook > 0n) {
+          await serverApi.chequebookWithdraw(plan.fromChequebook.toString())
+          // That move is a transaction of its own. Wait until the wallet really
+          // has the amount (a fixed 5 s pause was often too short, and the
+          // withdraw then failed for lack of funds).
+          const arrived = await waitUntil(beeApi.getWallet, w => BigInt(w.bzzBalance) >= plan.amount, {
+            intervalMs: 3_000,
+            timeoutMs: 90_000,
+          })
 
-        if (amountSmallest > walletPlur) {
-          const deficit = amountSmallest - walletPlur
-          const chequebookAvail = chequebook ? BigInt(chequebook.availableBalance) : 0n
-
-          if (deficit > chequebookAvail) throw new Error('Insufficient total balance (wallet + bandwidth)')
-          await serverApi.chequebookWithdraw(deficit.toString())
-          // Wait briefly for the on-chain tx to settle and wallet balance to update
-          await new Promise(r => setTimeout(r, 5000))
           await queryClient.refetchQueries({ queryKey: ['bee', 'wallet'] })
+
+          if (!arrived) {
+            throw new Error(
+              'The move from your bandwidth balance is still being confirmed. Wait a minute, then withdraw again.',
+            )
+          }
         }
+
+        txHash = (await serverApi.withdraw('bzz', plan.amount.toString(), withdrawTo)).txHash
       }
 
-      const { txHash } = await serverApi.withdraw(withdrawToken, amountSmallest.toString(), withdrawTo)
       setWithdrawDone(true)
       followActivity()
       setWithdrawTxHash(txHash)
+      setMaxText(null)
       setWithdrawAmount('')
       setWithdrawTo('')
       queryClient.invalidateQueries({ queryKey: ['bee', 'wallet'] })
@@ -186,14 +207,13 @@ export default function Wallet() {
   function fillMax() {
     if (!wallet) return
 
-    if (withdrawToken === 'bzz') {
-      const walletPlur = BigInt(wallet.bzzBalance)
-      const chequebookPlur = chequebook ? BigInt(chequebook.availableBalance) : 0n
-      const totalPlur = walletPlur + chequebookPlur
-      setWithdrawAmount(plurToBzz(totalPlur.toString()))
-    } else {
-      setWithdrawAmount(weiToDai(wallet.nativeTokenBalance))
-    }
+    const text =
+      withdrawToken === 'bzz'
+        ? plurToBzz((BigInt(wallet.bzzBalance) + (chequebook ? BigInt(chequebook.availableBalance) : 0n)).toString())
+        : weiToDai(wallet.nativeTokenBalance)
+
+    setWithdrawAmount(text)
+    setMaxText(text)
   }
 
   return (
@@ -275,6 +295,7 @@ export default function Wallet() {
               onClick={() => {
                 setWithdrawToken('bzz')
                 setWithdrawAmount('')
+                setMaxText(null)
                 setWithdrawTo('')
                 setWithdrawError(null)
                 setWithdrawDone(false)
@@ -304,6 +325,7 @@ export default function Wallet() {
               onClick={() => {
                 setWithdrawToken('dai')
                 setWithdrawAmount('')
+                setMaxText(null)
                 setWithdrawTo('')
                 setWithdrawError(null)
                 setWithdrawDone(false)
@@ -529,7 +551,11 @@ export default function Wallet() {
               <input
                 type="number"
                 value={withdrawAmount}
-                onChange={e => setWithdrawAmount(e.target.value)}
+                onChange={e => {
+                  // Typed by hand: no longer "Max", even if the same text comes back.
+                  setMaxText(null)
+                  setWithdrawAmount(e.target.value)
+                }}
                 placeholder="0.00"
                 min="0"
                 className="w-full rounded-lg border px-3 py-2 text-sm pr-20 focus:outline-none"

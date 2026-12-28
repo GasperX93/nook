@@ -54,6 +54,21 @@ export function reclaimableIdSet(drives: { batchId: string }[] | undefined): Set
 }
 
 /**
+ * The deletable drive with this id, expired ones included. An expired drive is
+ * still a deletable drive: opened, it shows its own (read-only) view, never
+ * the normal drive view.
+ */
+export function findReclaimableDrive<T extends { batchId: string }>(
+  drives: T[] | undefined,
+  id: string | null | undefined,
+): T | undefined {
+  if (!drives || !id) return undefined
+  const wanted = id.toLowerCase()
+
+  return drives.find(d => d.batchId.toLowerCase() === wanted)
+}
+
+/**
  * The stamps shown and used as normal drives. Deletable drives are on the
  * node's stamp list too, and until their list has loaded they can't be told
  * apart — a normal upload or "Add space" on one damages it. So: none until then.

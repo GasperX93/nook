@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   classicDriveStamps,
+  findReclaimableDrive,
   isReserveBatch,
   pickMessagingStamp as pickWith,
   reclaimableIdSet,
@@ -86,5 +87,23 @@ describe('classicDriveStamps', () => {
     expect(classicDriveStamps([drive, reclaimable, system], ids)).toEqual([drive])
     expect(classicDriveStamps([drive], reclaimableIdSet([]))).toEqual([drive])
     expect(classicDriveStamps(undefined, reclaimableIdSet([]))).toEqual([])
+  })
+})
+
+describe('findReclaimableDrive', () => {
+  const live = { batchId: 'ab'.repeat(32), expired: false }
+  const dead = { batchId: 'cd'.repeat(32), expired: true }
+
+  // Opening an expired deletable drive must land on its own view; looked up
+  // among the live ones only, it fell through to the normal drive view.
+  it('finds an expired drive too, whatever the case of the id', () => {
+    expect(findReclaimableDrive([live, dead], dead.batchId)).toBe(dead)
+    expect(findReclaimableDrive([live, dead], live.batchId.toUpperCase())).toBe(live)
+  })
+
+  it('finds nothing for a normal drive, no id, or a list that has not loaded', () => {
+    expect(findReclaimableDrive([live, dead], 'ef'.repeat(32))).toBeUndefined()
+    expect(findReclaimableDrive([live, dead], null)).toBeUndefined()
+    expect(findReclaimableDrive(undefined, live.batchId)).toBeUndefined()
   })
 })

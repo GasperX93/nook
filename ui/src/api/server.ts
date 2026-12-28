@@ -118,13 +118,16 @@ async function serverPost<T>(path: string, body: unknown): Promise<T> {
 
   if (!response.ok) {
     let message: string
+    let pending = false
     try {
       const body = await response.json()
       message = body.message ?? `${response.status} error`
+      pending = body.pending === true
     } catch {
       message = await response.text().catch(() => `${response.status} error`)
     }
-    throw new Error(message)
+    // `pending`: the server could not tell whether a payment went through.
+    throw Object.assign(new Error(message), { status: response.status, pending })
   }
 
   return response.json() as Promise<T>
@@ -194,6 +197,22 @@ export const serverApi = {
 
   withdraw: async (token: 'bzz' | 'dai', amount: string, to: string) =>
     serverPost<{ success: boolean; txHash: string }>('/withdraw', { token, amount, to }),
+
+  /**
+   * "Extend drive" by hand, done by Nook's server: it pays for the time, puts
+   * the payment on record, then changes the size (`depth`, normal drives
+   * only). `resized`: null = no size change asked; 'failed' / 'pending' = the
+   * payment WENT THROUGH but the size did not (yet) change — `message` says so.
+   */
+  extendDrive: async (batchId: string, amount: string, depth?: number) =>
+    serverPost<{ batchID: string; extended: true; resized: null | 'done' | 'pending' | 'failed'; message?: string }>(
+      '/extend-drive',
+      { batchId, amount, ...(depth !== undefined ? { depth } : {}) },
+    ),
+
+  /** All the wallet's xDAI: the server takes the balance less the fee at the moment it sends. */
+  withdrawAllDai: async (to: string) =>
+    serverPost<{ success: boolean; txHash: string }>('/withdraw', { token: 'dai', max: true, to }),
 
   /** First-contact ping on the swarm-notify registry, signed + paid by the node wallet. Resolves once confirmed. */
   notifyPing: async (data: string) => serverPost<{ success: boolean; txHash: string }>('/notify-ping', { data }),

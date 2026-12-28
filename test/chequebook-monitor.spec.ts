@@ -18,8 +18,15 @@ jest.mock('../src/fetch-timeout', () => ({ fetchWithTimeout: jest.fn() }))
 
 import { mkdirSync, rmSync } from 'fs'
 
-import { checkAndFundChequebook } from '../src/chequebook-monitor'
+import {
+  checkAndFundChequebook,
+  DEPOSIT_COOLDOWN_MS,
+  MANUAL_WITHDRAW_PAUSE_MS,
+  pauseChequebookRefill,
+  resetChequebookMonitorForTests,
+} from '../src/chequebook-monitor'
 import { fetchWithTimeout } from '../src/fetch-timeout'
+import { isOwnBee } from '../src/foreign-bee'
 
 const DATA = 'test/data/chequebook-monitor-spec'
 
@@ -28,8 +35,19 @@ function cleanUp() {
   mkdirSync(DATA, { recursive: true })
 }
 
-beforeEach(cleanUp)
+beforeEach(() => {
+  cleanUp()
+  resetChequebookMonitorForTests()
+  jest.restoreAllMocks()
+})
 afterAll(cleanUp)
+
+/** Move the clock; the monitor reads Date.now(). */
+function atTime(ms: number) {
+  jest.spyOn(Date, 'now').mockReturnValue(ms)
+}
+
+const T0 = 1_800_000_000_000
 
 /** A Bee with a low chequebook and a funded wallet. Deposits are counted, and slow. */
 function lowChequebookBee(deposits: string[]) {
@@ -60,6 +78,37 @@ function lowChequebookBee(deposits: string[]) {
 }
 
 describe('chequebook monitor', () => {
+  it('no refill right after a withdrawal by hand, one again once the pause is over', async () => {
+    const deposits: string[] = []
+    lowChequebookBee(deposits)
+
+    atTime(T0)
+    pauseChequebookRefill()
+    await checkAndFundChequebook()
+    atTime(T0 + MANUAL_WITHDRAW_PAUSE_MS - 1)
+    await checkAndFundChequebook()
+    expect(deposits).toHaveLength(0)
+
+    atTime(T0 + MANUAL_WITHDRAW_PAUSE_MS)
+    await checkAndFundChequebook()
+    expect(deposits).toHaveLength(1)
+  })
+
+  it('a withdrawal that starts while a check is under way still stops its deposit', async () => {
+    const deposits: string[] = []
+    lowChequebookBee(deposits)
+    atTime(T0)
+    // isOwnBee is the last thing read before the deposit.
+    ;(isOwnBee as jest.Mock).mockImplementationOnce(async () => {
+      pauseChequebookRefill()
+
+      return true
+    })
+    await checkAndFundChequebook()
+
+    expect(deposits).toHaveLength(0)
+  })
+
   it('two checks at the same time make one deposit', async () => {
     const deposits: string[] = []
 
@@ -69,11 +118,73 @@ describe('chequebook monitor', () => {
     expect(deposits).toHaveLength(1)
   })
 
-  it('a later check runs again once the first has finished', async () => {
+  // Bee answers a deposit as soon as the transaction is SENT. Until it is
+  // mined the chequebook still reads low, and the next check deposited again.
+  it('after a deposit, the next checks wait for it instead of depositing again', async () => {
     const deposits: string[] = []
 
     lowChequebookBee(deposits)
+    atTime(T0)
     await checkAndFundChequebook()
+    atTime(T0 + 60_000)
+    await checkAndFundChequebook()
+    atTime(T0 + DEPOSIT_COOLDOWN_MS - 1)
+    await checkAndFundChequebook()
+
+    expect(deposits).toHaveLength(1)
+
+    atTime(T0 + DEPOSIT_COOLDOWN_MS)
+    await checkAndFundChequebook()
+
+    expect(deposits).toHaveLength(2)
+  })
+
+  it.each([
+    ['no answer', async () => Promise.reject(new Error('The operation was aborted due to timeout'))],
+    ['a 500', async () => new Response('{}', { status: 500 })],
+  ])('a deposit that got %s is not repeated right away: it may still go through', async (_name, answer) => {
+    const deposits: string[] = []
+
+    lowChequebookBee(deposits)
+    const working = (fetchWithTimeout as jest.Mock).getMockImplementation() as (...args: unknown[]) => unknown
+
+    ;(fetchWithTimeout as jest.Mock).mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url.includes('/chequebook/deposit')) {
+        deposits.push(url)
+
+        return answer()
+      }
+
+      return working(url, init)
+    })
+
+    atTime(T0)
+    await checkAndFundChequebook()
+    atTime(T0 + 60_000)
+    await checkAndFundChequebook()
+
+    expect(deposits).toHaveLength(1)
+  })
+
+  it('a deposit Bee refused outright (400) can be tried again at the next check', async () => {
+    const deposits: string[] = []
+
+    lowChequebookBee(deposits)
+    const working = (fetchWithTimeout as jest.Mock).getMockImplementation() as (...args: unknown[]) => unknown
+
+    ;(fetchWithTimeout as jest.Mock).mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url.includes('/chequebook/deposit')) {
+        deposits.push(url)
+
+        return new Response('{"message":"insufficient funds"}', { status: 400 })
+      }
+
+      return working(url, init)
+    })
+
+    atTime(T0)
+    await checkAndFundChequebook()
+    atTime(T0 + 60_000)
     await checkAndFundChequebook()
 
     expect(deposits).toHaveLength(2)

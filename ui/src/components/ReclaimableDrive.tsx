@@ -18,7 +18,7 @@ import {
 import React, { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 
-import { beeApi, getBeeUrl, type Stamp, depthToBytes, driveSizeLabel } from '../api/bee'
+import { beeApi, swarmContentUrl, type Stamp, depthToBytes, driveSizeLabel } from '../api/bee'
 import { serverApi, type ReclaimableDrive, type ReclaimableFile } from '../api/server'
 import { fileListToEntries, readDroppedDirectory, type FileEntry } from '../utils/directory'
 import { useTransfersStore } from '../store/transfers'
@@ -26,6 +26,7 @@ import { followReclaimableJob, reclaimableJobTransferId } from '../store/reclaim
 import { friendlyError } from '../lib/friendly-error'
 import { formatBytes } from '../lib/format-bytes'
 import { savingLabel } from '../lib/transfer-labels'
+import { useAddingTime } from '../hooks/useAddingTime'
 import FolderCard from './FolderCard'
 import PropagationVisual from './PropagationVisual'
 
@@ -112,7 +113,8 @@ export function ReclaimableDriveCard({
   // on-chain check (#106) — Bee's list drops batches it didn't issue locally.
   const ttlSeconds = stamp?.usable ? stamp.batchTTL : (drive.batchTTL ?? null)
   const ttlDays = ttlSeconds !== null ? ttlSeconds / 86400 : 0
-  const isCriticalTtl = ttlSeconds !== null && ttlDays > 0 && ttlDays <= 7
+  const addingTime = useAddingTime(drive.batchId, ttlSeconds)
+  const isCriticalTtl = !addingTime && ttlSeconds !== null && ttlDays > 0 && ttlDays <= 7
   // The advertised capacity is deliberately conservative (overbuy margin), so
   // exceeding it is fine — the drive only truly fills when its most-utilized
   // bucket runs out of slots. "Full" signals key on the bucket, not the label.
@@ -356,7 +358,7 @@ export function ReclaimableDriveCard({
                 e.stopPropagation()
                 onExtend()
               }}
-              title="Extend drive — add space or time"
+              title={addingTime ? 'Paid. The new time shows here in a moment.' : 'Extend drive — add space or time'}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full transition-colors hover:ring-1"
               style={
                 isCriticalTtl
@@ -365,7 +367,9 @@ export function ReclaimableDriveCard({
               }
             >
               <Clock size={11} />
-              <span className={needsExtend ? 'underline underline-offset-2' : undefined}>{ttlToDays(ttlSeconds)}</span>
+              <span className={needsExtend && !addingTime ? 'underline underline-offset-2' : undefined}>
+                {addingTime ? 'Extending…' : ttlToDays(ttlSeconds)}
+              </span>
             </button>
           )}
           <span style={{ color: 'rgb(var(--border))' }}>|</span>
@@ -486,7 +490,7 @@ function FileRow({
   onDragStart?: () => void
   onDragEnd?: () => void
 }) {
-  const openUrl = `${getBeeUrl()}/bzz/${file.reference}/`
+  const openUrl = swarmContentUrl(file.reference)
   const ttlDays = ttlSeconds ? ttlSeconds / 86400 : null
   const urgent = ttlDays !== null && ttlDays <= 7
   // Progress mirrors the module-level in-flight map so a row remounted after
@@ -931,7 +935,7 @@ export function ReclaimableDriveView({
   }
 
   function copyLink(reference: string) {
-    void navigator.clipboard.writeText(`${getBeeUrl()}/bzz/${reference}/`)
+    void navigator.clipboard.writeText(swarmContentUrl(reference))
     setCopiedRef(reference)
     setTimeout(() => setCopiedRef(null), 1500)
   }

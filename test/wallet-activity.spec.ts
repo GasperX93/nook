@@ -282,4 +282,50 @@ describe('wallet activity', () => {
     expect(activity.rows[0]).toMatchObject({ label: 'Bandwidth deposit', amount: '0.5000' })
     expect(activity.rows[0].hash).toBeUndefined()
   })
+
+  // xBZZ is recognised by its contract, not by its name: anyone can deploy a
+  // token called "BZZ" and send it to a wallet.
+  it('ignores a token that is only NAMED BZZ, under either spelling of the address field', async () => {
+    const BZZ = '0xdBF3Ea6F5beE45c02255B2c26a16F300502F68da'
+    const FAKE = '0x' + 'ee'.repeat(20)
+    const withToken = (token: object, hash: string) => ({
+      ...bzzTransfer('10000000000000000', PEER, '0x' + ME, hash),
+      token,
+    })
+
+    const activity = await getWalletActivity(
+      explorer({
+        transfers: [
+          withToken({ symbol: 'BZZ', address_hash: FAKE }, '0x' + '01'.repeat(32)),
+          withToken({ symbol: 'BZZ', address: FAKE }, '0x' + '02'.repeat(32)),
+          withToken({ symbol: 'BZZ', address_hash: BZZ }, '0x' + '03'.repeat(32)),
+          withToken({ symbol: 'xBZZ', address: BZZ.toLowerCase() }, '0x' + '04'.repeat(32)),
+        ],
+      }),
+    )
+
+    expect(activity.rows.map(r => r.hash).sort()).toEqual(['0x' + '03'.repeat(32), '0x' + '04'.repeat(32)])
+  })
+
+  // The data folder exists before Bee has written swarm.key (first start).
+  it('answers ledger-only instead of failing while the node has no key file, and does not keep that answer', async () => {
+    rmSync(`${DATA}/data-dir/keys/swarm.key`)
+    let explorerCalls = 0
+    const counting: ActivityFetch = async url => {
+      explorerCalls++
+
+      return explorer({ transfers: [bzzTransfer('20000000000000000', '0x' + ME, PEER)] })(url)
+    }
+
+    const before = await getWalletActivity(counting)
+
+    expect(before).toEqual({ rows: [], degraded: true })
+    expect(explorerCalls).toBe(0)
+
+    setupWallet()
+    const after = await getWalletActivity(counting)
+
+    expect(after.degraded).toBe(false)
+    expect(after.rows).toHaveLength(1)
+  })
 })

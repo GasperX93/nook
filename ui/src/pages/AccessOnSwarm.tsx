@@ -8,7 +8,7 @@ import { Bee } from '@ethersphere/bee-js'
 import { Download, ExternalLink, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 
-import { getBeeUrl } from '../api/bee'
+import { getBeeUrl, swarmContentUrl } from '../api/bee'
 
 async function fetchResolved(hash: string): Promise<{ blob: Blob; suggestedName: string | null }> {
   // Match the Bee Dashboard / swarm-desktop pattern: use bee-js downloadFile, which
@@ -53,7 +53,7 @@ export default function AccessOnSwarm() {
   const [error, setError] = useState<string | null>(null)
 
   const trimmedHash = hash.trim()
-  const previewUrl = trimmedHash ? `${getBeeUrl()}/bzz/${trimmedHash}/` : ''
+  const previewUrl = trimmedHash ? swarmContentUrl(trimmedHash) : ''
 
   async function retrieve() {
     if (!trimmedHash) return

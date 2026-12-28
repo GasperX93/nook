@@ -37,6 +37,7 @@ import {
   depthToCapacity,
   DURATION_PRESETS,
   getBeeUrl,
+  swarmContentUrl,
   plurToBzz,
   SIZE_PRESETS,
   stampFillRatio,
@@ -63,7 +64,7 @@ import PropagationVisual from '../components/PropagationVisual'
 import { useDerivedKey } from '../hooks/useDerivedKey'
 import { useDriveMetadata } from '../hooks/useDriveMetadata'
 import { useSharedDrives } from '../hooks/useSharedDrives'
-import { classicDriveStamps, reclaimableIdSet } from '../lib/system-stamp'
+import { classicDriveStamps, findReclaimableDrive, reclaimableIdSet } from '../lib/system-stamp'
 import { useUploadHistory, type DriveFolder, type UploadRecord } from '../hooks/useUploadHistory'
 import { republishDrive } from '../lib/republish'
 import {
@@ -85,6 +86,7 @@ import { friendlyError } from '../lib/friendly-error'
 import { type DriveSpace, driveSpace, fitsInDrive } from '../lib/drive-space'
 import { extendPlan } from '../lib/extend-plan'
 import { growingTo, useDriveResize } from '../store/drive-resize'
+import { useAddingTime } from '../hooks/useAddingTime'
 import { sendDriveOps, toPatch, useDriveDataStore } from '../store/drive-data'
 import { formatBytes } from '../lib/format-bytes'
 import { isDriveFullError, withUploadRetries } from '../lib/upload-retry'
@@ -563,6 +565,9 @@ function ExtendModal({
   const [durationEnabled, setDurationEnabled] = useState(false)
   const [durationIdx, setDurationIdx] = useState(0)
   const [extendError, setExtendError] = useState<string | null>(null)
+  // The payment went through but the size did not (yet) change. From then on
+  // the button only closes — pressing it again must not pay again.
+  const [paidNotice, setPaidNotice] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const { data: chainState } = useChainState()
   const { data: wallet } = useWallet()
@@ -581,9 +586,8 @@ function ExtendModal({
   // Capacity options: only sizes strictly larger than the drive's current one
   // (a deeper depth always holds more, so this keeps only real upgrades).
   // Deletable drives never change size: their slot ledger is laid out for the
-  // drive's depth, and a dilute would hand out slots it doesn't track. The
-  // /bee-api guard refuses it too, but the dashboard calls Bee directly in the
-  // packaged app — so the option must not exist here.
+  // drive's depth, and a dilute would hand out slots it doesn't track. Nook's
+  // server refuses it as well (POST /extend-drive, 409).
   const capacityOptions = deletable
     ? []
     : SIZE_PRESETS.filter(s => s.depth > realDepth && depthToBytes(s.depth) > depthToBytes(realDepth))
@@ -646,68 +650,96 @@ function ExtendModal({
   const chainUnknown = chainDepth === null
   // The primary button is NEVER a grey dead-end: with nothing staged it's an
   // enabled "Done" that just closes. It always says what pressing it does.
-  const canSubmit = nothingStaged || (purchaseStaged ? canAfford && !chainUnknown : true)
+  const canSubmit = Boolean(paidNotice) || nothingStaged || (purchaseStaged ? canAfford && !chainUnknown : true)
 
-  const buttonLabel = submitting
-    ? purchaseStaged
-      ? 'Extending…'
-      : 'Saving…'
-    : nothingStaged
-      ? 'Done'
-      : purchaseStaged && autoDirty
-        ? 'Extend & save'
-        : purchaseStaged
-          ? 'Extend drive'
-          : 'Save'
+  const buttonLabel = paidNotice
+    ? 'Done'
+    : submitting
+      ? purchaseStaged
+        ? 'Extending…'
+        : 'Saving…'
+      : nothingStaged
+        ? 'Done'
+        : purchaseStaged && autoDirty
+          ? 'Extend & save'
+          : purchaseStaged
+            ? 'Extend drive'
+            : 'Save'
 
   async function doApply() {
     if (!canSubmit || submitting) return
 
-    if (nothingStaged) {
+    if (nothingStaged || paidNotice) {
       onClose()
 
       return
     }
     setExtendError(null)
     setSubmitting(true)
-    try {
-      if (purchaseStaged && cost) {
-        // Topup BEFORE dilute. Diluting halves the per-chunk balance, so if it
-        // would drop below the postage contract's minimum the on-chain tx emits
-        // no BatchDepthIncrease event and Bee returns "cannot dilute batch".
-        // Pre-topping avoids that.
-        // The per-chunk amount is already scaled for the dilute (extend-plan).
-        // Nook's server saves the new size in Bee once Bee shows it
-        // (depth-save.ts), so a restart can't bring the old size back.
-        await beeApi.topupStamp(stamp.batchID, cost.topupAmount)
+    let paying = false
+    let paid = false
 
-        if (willDilute) {
-          await beeApi.diluteStamp(stamp.batchID, plan.depth)
-          useDriveResize.getState().start(stamp.batchID, plan.depth)
+    try {
+      let notice: string | null = null
+
+      if (purchaseStaged && cost) {
+        paying = true
+        // Done by Nook's server (src/manual-extend.ts): it pays for the time
+        // first (the per-chunk amount is already scaled for the size change,
+        // see extend-plan), puts the payment on record, then changes the size.
+        // It also saves the new size in Bee once Bee shows it (depth-save.ts),
+        // so a restart can't bring the old size back.
+        const result = await serverApi.extendDrive(stamp.batchID, cost.topupAmount, willDilute ? plan.depth : undefined)
+
+        // 'pending': sent, not confirmed yet — it usually lands, so the card
+        // shows the drive growing. 'failed': the size stays as it is.
+        if (willDilute && result.resized !== 'failed') useDriveResize.getState().start(stamp.batchID, plan.depth)
+        // Time only: the card keeps the old days left for some seconds, so it
+        // says "Extending…" until Bee shows the new ones. (With a size change
+        // the size note already covers the wait.)
+        else if (!willDilute) useDriveResize.getState().startTime(stamp.batchID, stamp.batchTTL)
+
+        // Paid. Whatever fails after this line, the window must not offer
+        // the same purchase again: unstage it.
+        paying = false
+        paid = true
+        setCapacityEnabled(false)
+        setDurationEnabled(false)
+
+        if (result.resized === 'pending' || result.resized === 'failed') {
+          notice = result.message ?? 'The payment went through, but the size has not changed.'
+          // Set now: it must stay on screen even if saving the setting below fails.
+          setPaidNotice(notice)
         }
         queryClient.refetchQueries({ queryKey: ['bee', 'stamps'] })
         queryClient.refetchQueries({ queryKey: ['bee', 'wallet'] })
+        queryClient.invalidateQueries({ queryKey: ['server', 'wallet-activity'] })
       }
 
       if (autoDirty) {
         await serverApi.setAutoExtend(stamp.batchID, autoEnabled, DURATION_PRESETS[autoIdx].months)
         queryClient.invalidateQueries({ queryKey: ['server', 'auto-extend'] })
       }
-      onClose()
-    } catch (err: any) {
-      const raw = err?.message ?? 'Failed to extend drive.'
-      // Bee errors come back as 'Bee API /…: 500 {"code":500,"message":"…"}'
-      const inner = raw.match(/"message"\s*:\s*"([^"]+)"/)?.[1]
-      // Bee 2.8.4 stops waiting for a transaction after 120 s (504). It is
-      // still out and usually goes through — a second try would pay again.
-      const pending = /: 504\b/.test(raw)
-      const msg = pending
-        ? 'This is taking longer than usual to confirm on the network. Don’t repeat it yet — check the drive again in a few minutes.'
-        : raw.includes('402')
-          ? 'Not enough xBZZ. Add xBZZ to your wallet first.'
-          : (inner ?? raw)
 
-      setExtendError(msg)
+      if (!notice) onClose()
+    } catch (err: any) {
+      // The server's own words: "still being confirmed — don't repeat it yet"
+      // for a payment of unknown fate, "Not enough xBZZ" for a refused one.
+      const message = err?.message ?? 'Failed to extend drive.'
+
+      if (paying && err?.pending === true) {
+        // The payment may be on its way. Like a paid one: the window offers
+        // only Done, so a second press cannot pay again.
+        setCapacityEnabled(false)
+        setDurationEnabled(false)
+        setPaidNotice(message)
+      } else {
+        setExtendError(
+          paid && !paying
+            ? `The drive was extended and paid for. Only the automatic extension setting was not saved: ${message}`
+            : message,
+        )
+      }
     } finally {
       setSubmitting(false)
     }
@@ -882,14 +914,22 @@ function ExtendModal({
           </p>
         )}
 
+        {paidNotice && (
+          <p className="text-xs leading-snug" style={{ color: '#b45309' }}>
+            {paidNotice}
+          </p>
+        )}
+
         <div className="flex gap-3">
-          <button
-            onClick={onClose}
-            className="flex-1 py-2 rounded-lg text-sm"
-            style={{ color: 'rgb(var(--fg-muted))' }}
-          >
-            Cancel
-          </button>
+          {!paidNotice && (
+            <button
+              onClick={onClose}
+              className="flex-1 py-2 rounded-lg text-sm"
+              style={{ color: 'rgb(var(--fg-muted))' }}
+            >
+              Cancel
+            </button>
+          )}
           <button
             onClick={doApply}
             disabled={submitting || !canSubmit}
@@ -1283,7 +1323,7 @@ function UpdateFeedModal({ record, onClose }: { record: UploadRecord; onClose: (
                     {copied ? 'Copied' : 'Copy'}
                   </button>
                   <a
-                    href={`${getBeeUrl()}/bzz/${record.feedManifestAddress}/`}
+                    href={swarmContentUrl(record.feedManifestAddress)}
                     target="_blank"
                     rel="noreferrer"
                     className="flex items-center gap-1.5 px-2 py-1 rounded text-xs"
@@ -1390,7 +1430,7 @@ function RecordRow({
   const actProxyUrl = isEnc
     ? `/act/download/${record.hash}?publisher=${record.actPublisher}&history=${record.actHistoryRef}`
     : null
-  const openUrl = actProxyUrl ?? `${getBeeUrl()}/bzz/${linkHash}/`
+  const openUrl = actProxyUrl ?? swarmContentUrl(linkHash)
 
   return (
     <div
@@ -1408,6 +1448,7 @@ function RecordRow({
           <Lock size={12} style={{ color: 'rgb(var(--accent))' }} />
         ) : record.type === 'file' && isImageFile(record.name) ? (
           <img
+            // Not a link: fetched by the page itself, so through the API base.
             src={`${getBeeUrl()}/bzz/${record.hash}/`}
             // Asked like the download (with CORS): a plain image request got an
             // answer without the CORS header, the browser cached it, and the
@@ -1432,7 +1473,7 @@ function RecordRow({
       <div className="flex items-center gap-2 flex-1 min-w-0">
         {(record.type === 'folder' || record.type === 'website') && !isEnc ? (
           <a
-            href={`${getBeeUrl()}/bzz/${linkHash}/`}
+            href={swarmContentUrl(linkHash)}
             target="_blank"
             rel="noreferrer"
             className="text-xs font-medium truncate hover:underline"
@@ -1573,7 +1614,7 @@ function RecordRow({
         )}
         {!isEnc && (
           <a
-            href={`${getBeeUrl()}/bzz/${linkHash}/`}
+            href={swarmContentUrl(linkHash)}
             target="_blank"
             rel="noreferrer"
             title="Open"
@@ -1691,6 +1732,7 @@ function DriveCard({
     useDriveResize(state => state.growing[stamp.batchID.toLowerCase()]),
     stamp.depth,
   )
+  const addingTime = useAddingTime(stamp.batchID, stamp.batchTTL)
   const cardQueryClient = useQueryClient()
 
   useEffect(() => {
@@ -2093,17 +2135,17 @@ function DriveCard({
                 e.stopPropagation()
                 onExtend()
               }}
-              title="Extend drive — add space or time"
+              title={addingTime ? 'Paid. The new time shows here in a moment.' : 'Extend drive — add space or time'}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full transition-colors hover:ring-1"
               style={
-                isCriticalTtl
+                isCriticalTtl && !addingTime
                   ? { backgroundColor: 'rgba(239,68,68,0.1)', color: '#ef4444' }
                   : { backgroundColor: 'rgba(255,255,255,0.05)', color: 'rgb(var(--fg-muted))' }
               }
             >
               <Clock size={11} />
-              <span className={needsExtend ? 'underline underline-offset-2' : undefined}>
-                {ttlToDays(stamp.batchTTL)}
+              <span className={needsExtend && !addingTime ? 'underline underline-offset-2' : undefined}>
+                {addingTime ? 'Extending…' : ttlToDays(stamp.batchTTL)}
               </span>
             </button>
           )}
@@ -3756,7 +3798,9 @@ export default function Drive() {
   // Files live in the server ledger (not upload history); delete really frees
   // capacity, so this drive type gets its own detail view.
 
-  const activeReclaimable = reclaimableDrives.find(d => d.batchId === activeDriveId)
+  // Expired drives included: an expired deletable drive opens this view too
+  // (read-only, with its lost files listed) — not the normal drive view.
+  const activeReclaimable = findReclaimableDrive(reclaimableData, activeDriveId)
 
   if (activeReclaimable) {
     return (
