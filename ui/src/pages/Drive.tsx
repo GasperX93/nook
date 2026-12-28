@@ -2783,14 +2783,27 @@ function sharedDownloadId(driveId: string, ref: string, row: number): string {
 
 function SharedDriveCard({
   drive,
+  focusKey,
   onRemove,
   onRefresh,
 }: {
   drive: import('../hooks/useSharedDrives').SharedDrive
+  /** Set when a link asked for this drive: open it and bring it into view. Changes on every such click. */
+  focusKey?: string
   onRemove: () => void
   onRefresh?: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const cardRef = useRef<HTMLDivElement>(null)
+
+  // Asked for by a link ("Open" on a message, a bell notice). Also runs when
+  // this card first appears, so a drive whose data arrives a moment after the
+  // page still opens.
+  useEffect(() => {
+    if (!focusKey) return
+    setExpanded(true)
+    cardRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [focusKey])
   const [editingName, setEditingName] = useState(false)
   const [nameInput, setNameInput] = useState('')
   const [editingFrom, setEditingFrom] = useState(false)
@@ -2945,7 +2958,7 @@ function SharedDriveCard({
   }
 
   return (
-    <div className="border-b" style={{ borderColor: 'rgb(var(--border))' }}>
+    <div ref={cardRef} className="border-b" style={{ borderColor: 'rgb(var(--border))' }}>
       <div
         className="flex items-center gap-3 px-4 py-3 hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer"
         onClick={() => drive.files?.length && setExpanded(v => !v)}
@@ -3238,6 +3251,8 @@ export default function Drive() {
     driveId && republishState?.driveId === driveId ? republishState.text : null
   const [showAddSharedModal, setShowAddSharedModal] = useState(false)
   const [driveTab, setDriveTab] = useState<'mine' | 'shared'>('mine')
+  // The shared drive a link asked for (/drive?tab=shared&shared=<id>); `key` makes a repeated click count again.
+  const [focusShared, setFocusShared] = useState<{ id: string; key: string } | null>(null)
   const [addingFile, setAddingFile] = useState(false)
   // Whether a drive is encrypted comes from the app's drive data: until it's
   // loaded, this browser may not know — an upload then would go unencrypted.
@@ -3295,6 +3310,10 @@ export default function Drive() {
       setActiveDriveId(null)
       setDriveTab('shared')
     }
+    // …and on the one drive the message is about, opened and in view.
+    const sharedId = params.get('shared')
+
+    setFocusShared(sharedId ? { id: sharedId, key: location.key } : null)
     // eslint-disable-next-line
   }, [location.key])
 
@@ -3567,6 +3586,7 @@ export default function Drive() {
                 <SharedDriveCard
                   key={drive.id}
                   drive={drive}
+                  focusKey={focusShared?.id === drive.id ? focusShared.key : undefined}
                   onRemove={() => sharedDrives.remove(drive.id)}
                   onRefresh={() => sharedDrives.reload()}
                 />

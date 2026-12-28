@@ -44,7 +44,7 @@ interface Props {
   /** The other person's nickname */
   counterpartName: string
   onAddDrive: (link: string, driveName?: string) => void
-  onOpenDrive: () => void
+  onOpenDrive: (link?: string) => void
   /** Delivery footer for a sent message (sending… / retry); null when there is nothing to say. */
   renderStatus: (m: StoredMessage) => ReactNode
 }
