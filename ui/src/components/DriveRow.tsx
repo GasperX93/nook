@@ -332,6 +332,7 @@ export default function DriveRow({
         onAutoExtend={onAutoExtend}
         onShare={onShare}
         onRename={() => setRenaming(true)}
+        extendDisabled={view.confirming}
       />
     </div>
   )

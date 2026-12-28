@@ -12,9 +12,17 @@ export interface DriveMenuActions {
   /** Encrypted drives that can be shared. */
   onShare?: () => void
   onRename: () => void
+  /** The drive is bought but not usable yet: nothing to extend until the network confirms it. */
+  extendDisabled?: boolean
 }
 
-export default function DriveActionsMenu({ onExtend, onAutoExtend, onShare, onRename }: DriveMenuActions) {
+export default function DriveActionsMenu({
+  onExtend,
+  onAutoExtend,
+  onShare,
+  onRename,
+  extendDisabled = false,
+}: DriveMenuActions) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -38,10 +46,10 @@ export default function DriveActionsMenu({ onExtend, onAutoExtend, onShare, onRe
   }, [open])
 
   const items = [
-    { label: 'Extend drive…', icon: Clock, run: onExtend },
-    onAutoExtend ? { label: 'Auto-extend…', icon: RefreshCw, run: onAutoExtend } : null,
-    onShare ? { label: 'Share…', icon: Share2, run: onShare } : null,
-    { label: 'Rename', icon: Pencil, run: onRename },
+    { label: 'Extend drive…', icon: Clock, run: onExtend, disabled: extendDisabled },
+    onAutoExtend ? { label: 'Auto-extend…', icon: RefreshCw, run: onAutoExtend, disabled: extendDisabled } : null,
+    onShare ? { label: 'Share…', icon: Share2, run: onShare, disabled: false } : null,
+    { label: 'Rename', icon: Pencil, run: onRename, disabled: false },
   ].filter((item): item is NonNullable<typeof item> => item !== null)
 
   return (
@@ -66,11 +74,13 @@ export default function DriveActionsMenu({ onExtend, onAutoExtend, onShare, onRe
             <button
               key={item.label}
               role="menuitem"
+              disabled={item.disabled}
+              title={item.disabled ? 'Available once the network confirms this drive' : undefined}
               onClick={() => {
                 setOpen(false)
                 item.run()
               }}
-              className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5"
+              className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5 disabled:opacity-40 disabled:hover:bg-transparent"
               style={{ color: 'rgb(var(--fg))' }}
             >
               <item.icon size={13} style={{ color: 'rgb(var(--fg-muted))' }} />

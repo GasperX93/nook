@@ -3051,6 +3051,7 @@ export default function Drive() {
   useEffect(() => {
     setUpdatedSharedDrive(false)
     setRepublishState(null)
+    setRenamingDrive(false)
   }, [activeDriveId])
 
   // Re-encrypt + re-upload a drive's files under its current ACT, then refresh
@@ -3723,6 +3724,7 @@ export default function Drive() {
           setOpenFolderId(null)
           setRenamingDrive(true)
         }}
+        extendDisabled={!activeDrive.usable}
       />
     ) : null
 
@@ -3769,7 +3771,7 @@ export default function Drive() {
     <div className="p-6">
       {/* Breadcrumb */}
       {openFolderId ? (
-        <div className="flex items-center gap-2 mb-6">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-2 mb-6">
           <button
             onClick={() => {
               setOpenFolderId(null)
@@ -3805,7 +3807,7 @@ export default function Drive() {
           {driveMenu}
         </div>
       ) : (
-        <div className="flex items-center gap-2 mb-6">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-2 mb-6">
           <button
             onClick={() => {
               setActiveDriveId(null)

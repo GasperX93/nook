@@ -771,6 +771,7 @@ export function ReclaimableDriveView({
         setOpenFolderId(null)
         setRenaming(true)
       }}
+      extendDisabled={Boolean(stamp && !stamp.usable)}
     />
   )
   const folderCounts = new Map<string, number>()
@@ -782,7 +783,7 @@ export function ReclaimableDriveView({
   return (
     <div className="p-6">
       {/* Breadcrumb — same shape as the classic drive view */}
-      <div className="flex items-center gap-2 mb-6">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 mb-6">
         {openFolder ? (
           <>
             <button
