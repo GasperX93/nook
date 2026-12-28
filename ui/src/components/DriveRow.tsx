@@ -7,10 +7,11 @@
  * The pills (automatic extension, days left) are exported too: the view
  * inside a drive shows the same ones in its header.
  */
-import { useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Clock, Globe, Lock, Pencil, Recycle, RefreshCw } from 'lucide-react'
 
 import DriveActionsMenu from './DriveActionsMenu'
+import { driveColumns, type DriveColumns } from '../lib/drive-columns'
 import { uploadDayLabel, type DriveSortKey, type FileSortKey, type SortChoice } from '../lib/list-sort'
 
 // ── Marks ────────────────────────────────────────────────────────────────────
@@ -57,7 +58,16 @@ const AUTO_EXTEND_STYLE: Record<AutoExtendMark['state'], { backgroundColor: stri
   on: { backgroundColor: 'rgba(74,222,128,0.1)', color: '#4ade80' },
 }
 
-export function AutoExtendPill({ mark, onClick }: { mark: AutoExtendMark; onClick?: () => void }) {
+export function AutoExtendPill({
+  mark,
+  onClick,
+  compact = false,
+}: {
+  mark: AutoExtendMark
+  onClick?: () => void
+  /** Icon only, for a narrow list; the tooltip still says what it is. */
+  compact?: boolean
+}) {
   return (
     <button
       onClick={e => {
@@ -68,8 +78,8 @@ export function AutoExtendPill({ mark, onClick }: { mark: AutoExtendMark; onClic
       style={AUTO_EXTEND_STYLE[mark.state]}
       title={mark.title}
     >
-      <RefreshCw size={11} />
-      auto-extend
+      <RefreshCw size={11} aria-label={compact ? 'auto-extend' : undefined} />
+      {!compact && 'auto-extend'}
     </button>
   )
 }
@@ -150,16 +160,41 @@ export function InlineRename({
 // ── The row ──────────────────────────────────────────────────────────────────
 
 /**
- * Columns: name | space | items | last upload | expires | menu. On a narrow
- * window they drop in a fixed order (last upload, then items, then space) —
- * never wrap. Header and rows share this, so they always line up.
+ * Columns: name | space | items | last upload | expires | menu. Which of them
+ * show depends on the width of the list itself (lib/drive-columns): the
+ * header and every row read the same answer, so they always line up.
  */
-export const DRIVE_GRID =
-  'grid items-center gap-x-4 grid-cols-[minmax(0,1fr)_6.5rem_1.75rem] sm:grid-cols-[minmax(0,1fr)_12rem_6.5rem_1.75rem] lg:grid-cols-[minmax(0,1fr)_12rem_5rem_6.5rem_1.75rem] xl:grid-cols-[minmax(0,1fr)_12rem_5rem_7.5rem_6.5rem_1.75rem]'
+const ColumnsContext = createContext<DriveColumns>(driveColumns(null))
 
-const SPACE_CELL = 'hidden sm:flex'
-const ITEMS_CELL = 'hidden lg:block'
-const LAST_CELL = 'hidden xl:block'
+const ROW_GRID = 'grid items-center gap-x-4 px-4'
+
+/** The drive list's frame: measures its own width and tells the header and rows which columns fit. */
+export function DriveList({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState<number | null>(null)
+
+  useEffect(() => {
+    const el = ref.current
+
+    if (!el) return
+    setWidth(el.clientWidth)
+
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) setWidth(Math.round(entry.contentRect.width))
+    })
+
+    observer.observe(el)
+
+    return () => observer.disconnect()
+  }, [])
+
+  return (
+    <div ref={ref} className="border-t min-w-0" style={{ borderColor: 'rgb(var(--border))' }}>
+      <ColumnsContext.Provider value={driveColumns(width)}>{children}</ColumnsContext.Provider>
+    </div>
+  )
+}
 
 export interface DriveRowView {
   name: string
@@ -204,12 +239,13 @@ export default function DriveRow({
   onRename: (name: string) => void
 }) {
   const [renaming, setRenaming] = useState(false)
+  const columns = useContext(ColumnsContext)
   const { usage } = view
 
   return (
     <div
-      className={`${DRIVE_GRID} px-4 h-[46px] border-b hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer`}
-      style={{ borderColor: 'rgb(var(--border))' }}
+      className={`${ROW_GRID} h-[46px] border-b hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer`}
+      style={{ borderColor: 'rgb(var(--border))', gridTemplateColumns: columns.template }}
       onClick={onOpen}
     >
       {/* Name and marks */}
@@ -236,7 +272,7 @@ export default function DriveRow({
             Name this drive…
           </button>
         ) : (
-          <span className="inline-flex items-center gap-1.5 min-w-0 group/drivename">
+          <span className="inline-flex items-center gap-1.5 min-w-0 group/drivename" title={view.name}>
             <span className="text-sm font-medium truncate min-w-0">{view.name}</span>
             <button
               onClick={e => {
@@ -252,77 +288,92 @@ export default function DriveRow({
           </span>
         )}
 
-        {/* What kind of drive it is: small icons, the words are in the tooltip. */}
-        {view.encrypted && (
-          <span
-            className="inline-flex items-center gap-1 text-xs shrink-0"
-            style={{ color: '#60a5fa' }}
-            title={
-              view.encrypted.sharedWith
-                ? `Encrypted · shared with ${view.encrypted.sharedWith}`
-                : 'Encrypted — only you can open it'
-            }
-          >
-            <Lock size={12} aria-label="Encrypted" />
-            {view.encrypted.sharedWith ? <span>{view.encrypted.sharedWith} shared</span> : null}
-          </span>
-        )}
-        {view.deletable && (
-          <span
-            className="inline-flex shrink-0"
-            style={{ color: '#4ade80' }}
-            title="Deletable · Beta — deleting files on this drive frees their space for new uploads"
-          >
-            <Recycle size={12} aria-label="Deletable drive (Beta)" />
-          </span>
-        )}
-        {view.website && (
-          <span className="inline-flex shrink-0" style={{ color: 'rgb(var(--fg-muted))' }} title="Holds a website">
-            <Globe size={12} aria-label="Holds a website" />
-          </span>
-        )}
+        {/* The marks give way before the name does (they shrink a thousand
+            times faster), and are cut off rather than squeezing it out. */}
+        <div className="flex items-center gap-2 min-w-0 overflow-hidden shrink-[1000]">
+          {/* What kind of drive it is: small icons, the words are in the tooltip. */}
+          {view.encrypted && (
+            <span
+              className="inline-flex items-center gap-1 text-xs shrink-0"
+              style={{ color: '#60a5fa' }}
+              title={
+                view.encrypted.sharedWith
+                  ? `Encrypted · shared with ${view.encrypted.sharedWith}`
+                  : 'Encrypted — only you can open it'
+              }
+            >
+              <Lock size={12} aria-label="Encrypted" />
+              {view.encrypted.sharedWith ? (
+                <span className="whitespace-nowrap">
+                  {view.encrypted.sharedWith}
+                  {columns.compactMarks ? '' : ' shared'}
+                </span>
+              ) : null}
+            </span>
+          )}
+          {view.deletable && (
+            <span
+              className="inline-flex shrink-0"
+              style={{ color: '#4ade80' }}
+              title="Deletable · Beta — deleting files on this drive frees their space for new uploads"
+            >
+              <Recycle size={12} aria-label="Deletable drive (Beta)" />
+            </span>
+          )}
+          {view.website && (
+            <span className="inline-flex shrink-0" style={{ color: 'rgb(var(--fg-muted))' }} title="Holds a website">
+              <Globe size={12} aria-label="Holds a website" />
+            </span>
+          )}
 
-        {/* What needs attention or can be acted on stays in words. */}
-        {extra}
-        {view.confirming && (
-          <span
-            className="text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-widest animate-pulse shrink-0"
-            style={{ backgroundColor: 'rgba(247,104,8,0.1)', color: 'rgb(var(--accent))' }}
-          >
-            Confirming…
-          </span>
-        )}
-        {view.autoExtend && <AutoExtendPill mark={view.autoExtend} onClick={onAutoExtend} />}
+          {/* What needs attention or can be acted on stays in words. */}
+          {extra}
+          {view.confirming && (
+            <span
+              className="text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-widest animate-pulse shrink-0"
+              style={{ backgroundColor: 'rgba(247,104,8,0.1)', color: 'rgb(var(--accent))' }}
+            >
+              Confirming…
+            </span>
+          )}
+          {view.autoExtend && (
+            <AutoExtendPill mark={view.autoExtend} onClick={onAutoExtend} compact={columns.compactMarks} />
+          )}
+        </div>
       </div>
 
       {/* Space */}
-      <div className={`${SPACE_CELL} items-center gap-2 min-w-0 text-xs`}>
-        <div
-          className="w-12 h-1 rounded-full shrink-0 overflow-hidden"
-          style={{ backgroundColor: 'rgb(var(--border))' }}
-          aria-label={`${Math.round(usage.pct)}% used`}
-          title={usage.barTitle}
-        >
-          <div className="h-1 rounded-full" style={{ width: `${usage.pct}%`, backgroundColor: usage.barColor }} />
+      {columns.space !== 'none' && (
+        <div className="flex items-center gap-2 min-w-0 text-xs">
+          {columns.space === 'full' && (
+            <div
+              className="w-12 h-1 rounded-full shrink-0 overflow-hidden"
+              style={{ backgroundColor: 'rgb(var(--border))' }}
+              aria-label={`${Math.round(usage.pct)}% used`}
+              title={usage.barTitle}
+            >
+              <div className="h-1 rounded-full" style={{ width: `${usage.pct}%`, backgroundColor: usage.barColor }} />
+            </div>
+          )}
+          <span className="truncate" style={{ color: usage.textColor }} title={usage.title ?? usage.text}>
+            {usage.text}
+          </span>
         </div>
-        <span className="truncate" style={{ color: usage.textColor }} title={usage.title}>
-          {usage.text}
-        </span>
-      </div>
+      )}
 
       {/* Items */}
-      <span
-        className={`${ITEMS_CELL} text-xs truncate`}
-        style={{ color: 'rgb(var(--fg-muted))' }}
-        title={view.items.title}
-      >
-        {view.items.text}
-      </span>
+      {columns.items && (
+        <span className="text-xs truncate" style={{ color: 'rgb(var(--fg-muted))' }} title={view.items.title}>
+          {view.items.text}
+        </span>
+      )}
 
       {/* Last upload */}
-      <span className={`${LAST_CELL} text-xs truncate`} style={{ color: 'rgb(var(--fg-muted))' }}>
-        {view.lastUpload === null ? 'No uploads' : uploadDayLabel(view.lastUpload)}
-      </span>
+      {columns.lastUpload && (
+        <span className="text-xs truncate" style={{ color: 'rgb(var(--fg-muted))' }}>
+          {view.lastUpload === null ? 'No uploads' : uploadDayLabel(view.lastUpload)}
+        </span>
+      )}
 
       {/* Expires in */}
       <span>{view.days && <DaysPill mark={view.days} onClick={onExtend} />}</span>
@@ -377,20 +428,22 @@ export function DriveListHeader({
   choice: SortChoice<DriveSortKey>
   onPick: (column: DriveSortKey) => void
 }) {
-  // The button sits in a span: the span takes the column's show/hide class,
-  // so the button itself stays one line (label and arrow side by side).
-  const cell = (label: string, column: DriveSortKey, className = '') => (
-    <span className={`min-w-0 ${className}`}>
+  const columns = useContext(ColumnsContext)
+  const cell = (label: string, column: DriveSortKey) => (
+    <span className="min-w-0 flex items-center">
       <SortButton label={label} column={column} choice={choice} onPick={onPick} />
     </span>
   )
 
   return (
-    <div className={`${DRIVE_GRID} px-4 h-8 border-b`} style={{ borderColor: 'rgb(var(--border))' }}>
+    <div
+      className={`${ROW_GRID} h-8 border-b`}
+      style={{ borderColor: 'rgb(var(--border))', gridTemplateColumns: columns.template }}
+    >
       {cell('Name', 'name')}
-      {cell('Size', 'size', SPACE_CELL)}
-      {cell('Items', 'items', ITEMS_CELL)}
-      {cell('Last upload', 'lastUpload', LAST_CELL)}
+      {columns.space !== 'none' && cell('Size', 'size')}
+      {columns.items && cell('Items', 'items')}
+      {columns.lastUpload && cell('Last upload', 'lastUpload')}
       {cell('Expires in', 'expires')}
       <span />
     </div>

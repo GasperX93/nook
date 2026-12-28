@@ -94,6 +94,7 @@ import DriveRow, {
   AutoExtendPill,
   autoExtendMark,
   DaysPill,
+  DriveList,
   DriveListHeader,
   fileActionsWidth,
   FileListHeader,
@@ -3270,8 +3271,8 @@ export default function Drive() {
   if (!activeDriveId) {
     return (
       <div className="p-6">
-        {/* Header */}
-        <div className="flex items-center gap-3 mb-4">
+        {/* Header — wraps on a narrow window instead of pushing the page sideways */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-4">
           <button
             onClick={toggleSidebar}
             aria-label="Toggle sidebar"
@@ -3292,7 +3293,7 @@ export default function Drive() {
 
           <div className="flex-1" />
 
-          <div className="relative w-[280px] shrink-0">
+          <div className="relative w-[280px] max-w-full shrink">
             <Search
               size={12}
               className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -3417,7 +3418,7 @@ export default function Drive() {
           </div>
         ) : (
           /* Drive list */
-          <div className="border-t" style={{ borderColor: 'rgb(var(--border))' }}>
+          <DriveList>
             <DriveListHeader choice={driveSort} onPick={pickDriveSort} />
             {sortedDrives.map(entry =>
               entry.kind === 'deletable' ? (
@@ -3476,7 +3477,7 @@ export default function Drive() {
                   ))}
               </div>
             )}
-          </div>
+          </DriveList>
         )}
 
         {showAddSharedModal && (
