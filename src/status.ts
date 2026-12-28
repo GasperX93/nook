@@ -45,16 +45,35 @@ export function getStatus() {
     return status
   }
 
-  status.config = readConfigYaml()
+  status.config = configWithoutSecrets(readConfigYaml())
   status.address = readEthereumAddress()
 
   return status
 }
 
-function readEthereumAddress() {
-  const path = getPath(join('data-dir', 'keys', 'swarm.key'))
-  const swarmKeyFile = readFileSync(path, 'utf-8')
-  const v3 = JSON.parse(swarmKeyFile)
+/**
+ * The config as /status shows it. `password` is the key to Bee's own API and
+ * to the keystore: nothing that reads /status needs it (the config editor
+ * uses GET /config), so it does not leave the main process here.
+ */
+export function configWithoutSecrets(config: Record<string, any>): Record<string, any> {
+  const { password: _password, ...rest } = config
 
-  return v3.address
+  return rest
+}
+
+/**
+ * The node wallet's address, or undefined while there is none to read: the
+ * data folder exists before Bee has written `swarm.key` (first start), and a
+ * half-written or damaged key file must not take /status down with it.
+ */
+function readEthereumAddress(): string | undefined {
+  try {
+    const path = getPath(join('data-dir', 'keys', 'swarm.key'))
+    const v3 = JSON.parse(readFileSync(path, 'utf-8')) as { address?: unknown }
+
+    return typeof v3.address === 'string' ? v3.address : undefined
+  } catch {
+    return undefined
+  }
 }
