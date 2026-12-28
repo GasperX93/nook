@@ -1338,6 +1338,10 @@ export function runServer() {
     const blockchainRpcEndpoint = nookRpcUrl()
     const privateKeyString = await getPrivateKey()
 
+    // Bee's refill and this withdraw sign from the same wallet: no refill
+    // while one is going out (chequebook-monitor.ts).
+    pauseChequebookRefill()
+
     try {
       const result =
         request.token === 'bzz'

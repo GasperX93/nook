@@ -26,6 +26,7 @@ import {
   resetChequebookMonitorForTests,
 } from '../src/chequebook-monitor'
 import { fetchWithTimeout } from '../src/fetch-timeout'
+import { isOwnBee } from '../src/foreign-bee'
 
 const DATA = 'test/data/chequebook-monitor-spec'
 
@@ -91,6 +92,21 @@ describe('chequebook monitor', () => {
     atTime(T0 + MANUAL_WITHDRAW_PAUSE_MS)
     await checkAndFundChequebook()
     expect(deposits).toHaveLength(1)
+  })
+
+  it('a withdrawal that starts while a check is under way still stops its deposit', async () => {
+    const deposits: string[] = []
+    lowChequebookBee(deposits)
+    atTime(T0)
+    // isOwnBee is the last thing read before the deposit.
+    ;(isOwnBee as jest.Mock).mockImplementationOnce(async () => {
+      pauseChequebookRefill()
+
+      return true
+    })
+    await checkAndFundChequebook()
+
+    expect(deposits).toHaveLength(0)
   })
 
   it('two checks at the same time make one deposit', async () => {

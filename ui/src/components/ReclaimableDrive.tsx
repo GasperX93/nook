@@ -358,7 +358,7 @@ export function ReclaimableDriveCard({
                 e.stopPropagation()
                 onExtend()
               }}
-              title="Extend drive — add space or time"
+              title={addingTime ? 'Paid. The new time shows here in a moment.' : 'Extend drive — add space or time'}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full transition-colors hover:ring-1"
               style={
                 isCriticalTtl

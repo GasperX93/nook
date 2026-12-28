@@ -65,11 +65,12 @@ let depositSentAt: number | null = null
 let cooldownLogged = false
 
 /**
- * No refill for this long after the user takes xBZZ out of the chequebook
- * by hand (Wallet → Withdraw, when the wallet alone doesn't cover it). The
- * withdrawal takes the balance under the refill line, and a refill sent at
- * that moment races the withdraw it was meant to pay for: both spend the
- * same wallet xBZZ. Seen in the hands-on round of 2026-12-28 — the refill
+ * No refill for this long after the user withdraws by hand (Wallet →
+ * Withdraw), from the wallet or out of the chequebook. Bee signs the refill
+ * and Nook signs the withdraw from the same wallet, so the two can take the
+ * same transaction number and spend the same xBZZ; and a withdrawal out of
+ * the chequebook takes the balance under the refill line just before the
+ * withdraw it was meant to pay for. Seen in the hands-on round of 2026-12-28 — the refill
  * lost, Bee dropped it, and Nook had already reported a "Bandwidth deposit".
  */
 export const MANUAL_WITHDRAW_PAUSE_MS = 5 * 60_000
@@ -171,6 +172,10 @@ export async function checkAndFundChequebook() {
 
       return
     }
+
+    // Once more, right before it is sent: a withdrawal may have started while
+    // this check was reading the wallet.
+    if (Date.now() < pausedUntil) return
 
     logger.info(`Depositing ${depositAmount} PLUR into chequebook`)
     // Noted before it is sent: a deposit with no answer may still go through.
