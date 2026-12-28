@@ -25,6 +25,7 @@ import {
 import { clearIdentityCache, isIdentityCacheAvailable, readIdentityCache, writeIdentityCache } from './identity-cache'
 import { isBackupAddress, readContactBackup, writeContactBackup } from './contact-backup'
 import { readConfigYaml, readWalletPasswordOrThrow, writeConfigYaml } from './config'
+import { pauseChequebookRefill } from './chequebook-monitor'
 import { getForeignBee } from './foreign-bee'
 import { checkFundingNow } from './funding-monitor'
 import { runLauncher } from './launcher'
@@ -1390,6 +1391,10 @@ export function runServer() {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
 
       if (beePassword) headers.Authorization = `Bearer ${beePassword}`
+
+      // Before it is sent: the refill check must not answer this withdrawal
+      // with a deposit out of the wallet the user is about to send from.
+      pauseChequebookRefill()
 
       // The checked number, not the text that was sent.
       // Bee answers when the transaction is sent, not when it is mined; 30 s as

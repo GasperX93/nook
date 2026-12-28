@@ -26,6 +26,7 @@ import { followReclaimableJob, reclaimableJobTransferId } from '../store/reclaim
 import { friendlyError } from '../lib/friendly-error'
 import { formatBytes } from '../lib/format-bytes'
 import { savingLabel } from '../lib/transfer-labels'
+import { useAddingTime } from '../hooks/useAddingTime'
 import FolderCard from './FolderCard'
 import PropagationVisual from './PropagationVisual'
 
@@ -112,7 +113,8 @@ export function ReclaimableDriveCard({
   // on-chain check (#106) — Bee's list drops batches it didn't issue locally.
   const ttlSeconds = stamp?.usable ? stamp.batchTTL : (drive.batchTTL ?? null)
   const ttlDays = ttlSeconds !== null ? ttlSeconds / 86400 : 0
-  const isCriticalTtl = ttlSeconds !== null && ttlDays > 0 && ttlDays <= 7
+  const addingTime = useAddingTime(drive.batchId, ttlSeconds)
+  const isCriticalTtl = !addingTime && ttlSeconds !== null && ttlDays > 0 && ttlDays <= 7
   // The advertised capacity is deliberately conservative (overbuy margin), so
   // exceeding it is fine — the drive only truly fills when its most-utilized
   // bucket runs out of slots. "Full" signals key on the bucket, not the label.
@@ -365,7 +367,9 @@ export function ReclaimableDriveCard({
               }
             >
               <Clock size={11} />
-              <span className={needsExtend ? 'underline underline-offset-2' : undefined}>{ttlToDays(ttlSeconds)}</span>
+              <span className={needsExtend && !addingTime ? 'underline underline-offset-2' : undefined}>
+                {addingTime ? 'Extending…' : ttlToDays(ttlSeconds)}
+              </span>
             </button>
           )}
           <span style={{ color: 'rgb(var(--border))' }}>|</span>

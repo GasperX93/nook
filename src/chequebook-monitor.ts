@@ -64,9 +64,29 @@ export const DEPOSIT_COOLDOWN_MS = 10 * 60_000
 let depositSentAt: number | null = null
 let cooldownLogged = false
 
+/**
+ * No refill for this long after the user takes xBZZ out of the chequebook
+ * by hand (Wallet → Withdraw, when the wallet alone doesn't cover it). The
+ * withdrawal takes the balance under the refill line, and a refill sent at
+ * that moment races the withdraw it was meant to pay for: both spend the
+ * same wallet xBZZ. Seen in the hands-on round of 2026-12-28 — the refill
+ * lost, Bee dropped it, and Nook had already reported a "Bandwidth deposit".
+ */
+export const MANUAL_WITHDRAW_PAUSE_MS = 5 * 60_000
+
+let pausedUntil = 0
+let pauseLogged = false
+
+export function pauseChequebookRefill(ms = MANUAL_WITHDRAW_PAUSE_MS): void {
+  pausedUntil = Date.now() + ms
+  pauseLogged = false
+}
+
 export function resetChequebookMonitorForTests(): void {
   depositSentAt = null
   cooldownLogged = false
+  pausedUntil = 0
+  pauseLogged = false
   inFlight = false
   failureLogged = false
 }
@@ -97,6 +117,15 @@ export async function checkAndFundChequebook() {
     const threshold = BigInt(REFILL_THRESHOLD_PLUR)
 
     if (available >= threshold) return
+
+    if (Date.now() < pausedUntil) {
+      if (!pauseLogged) {
+        pauseLogged = true
+        logger.info('Chequebook low after a withdrawal by hand — no refill for a few minutes')
+      }
+
+      return
+    }
 
     logger.info(`Chequebook balance low (${available} PLUR, threshold ${threshold} PLUR) — attempting refill`)
 

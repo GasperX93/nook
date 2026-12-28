@@ -86,6 +86,7 @@ import { friendlyError } from '../lib/friendly-error'
 import { type DriveSpace, driveSpace, fitsInDrive } from '../lib/drive-space'
 import { extendPlan } from '../lib/extend-plan'
 import { growingTo, useDriveResize } from '../store/drive-resize'
+import { useAddingTime } from '../hooks/useAddingTime'
 import { sendDriveOps, toPatch, useDriveDataStore } from '../store/drive-data'
 import { formatBytes } from '../lib/format-bytes'
 import { isDriveFullError, withUploadRetries } from '../lib/upload-retry'
@@ -693,6 +694,10 @@ function ExtendModal({
         // 'pending': sent, not confirmed yet — it usually lands, so the card
         // shows the drive growing. 'failed': the size stays as it is.
         if (willDilute && result.resized !== 'failed') useDriveResize.getState().start(stamp.batchID, plan.depth)
+        // Time only: the card keeps the old days left for some seconds, so it
+        // says "Extending…" until Bee shows the new ones. (With a size change
+        // the size note already covers the wait.)
+        else if (!willDilute) useDriveResize.getState().startTime(stamp.batchID, stamp.batchTTL)
 
         // Paid. Whatever fails after this line, the window must not offer
         // the same purchase again: unstage it.
@@ -1727,6 +1732,7 @@ function DriveCard({
     useDriveResize(state => state.growing[stamp.batchID.toLowerCase()]),
     stamp.depth,
   )
+  const addingTime = useAddingTime(stamp.batchID, stamp.batchTTL)
   const cardQueryClient = useQueryClient()
 
   useEffect(() => {
@@ -2129,17 +2135,17 @@ function DriveCard({
                 e.stopPropagation()
                 onExtend()
               }}
-              title="Extend drive — add space or time"
+              title={addingTime ? 'Paid. The new time shows here in a moment.' : 'Extend drive — add space or time'}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full transition-colors hover:ring-1"
               style={
-                isCriticalTtl
+                isCriticalTtl && !addingTime
                   ? { backgroundColor: 'rgba(239,68,68,0.1)', color: '#ef4444' }
                   : { backgroundColor: 'rgba(255,255,255,0.05)', color: 'rgb(var(--fg-muted))' }
               }
             >
               <Clock size={11} />
-              <span className={needsExtend ? 'underline underline-offset-2' : undefined}>
-                {ttlToDays(stamp.batchTTL)}
+              <span className={needsExtend && !addingTime ? 'underline underline-offset-2' : undefined}>
+                {addingTime ? 'Extending…' : ttlToDays(stamp.batchTTL)}
               </span>
             </button>
           )}

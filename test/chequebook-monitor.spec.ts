@@ -18,7 +18,13 @@ jest.mock('../src/fetch-timeout', () => ({ fetchWithTimeout: jest.fn() }))
 
 import { mkdirSync, rmSync } from 'fs'
 
-import { checkAndFundChequebook, DEPOSIT_COOLDOWN_MS, resetChequebookMonitorForTests } from '../src/chequebook-monitor'
+import {
+  checkAndFundChequebook,
+  DEPOSIT_COOLDOWN_MS,
+  MANUAL_WITHDRAW_PAUSE_MS,
+  pauseChequebookRefill,
+  resetChequebookMonitorForTests,
+} from '../src/chequebook-monitor'
 import { fetchWithTimeout } from '../src/fetch-timeout'
 
 const DATA = 'test/data/chequebook-monitor-spec'
@@ -71,6 +77,22 @@ function lowChequebookBee(deposits: string[]) {
 }
 
 describe('chequebook monitor', () => {
+  it('no refill right after a withdrawal by hand, one again once the pause is over', async () => {
+    const deposits: string[] = []
+    lowChequebookBee(deposits)
+
+    atTime(T0)
+    pauseChequebookRefill()
+    await checkAndFundChequebook()
+    atTime(T0 + MANUAL_WITHDRAW_PAUSE_MS - 1)
+    await checkAndFundChequebook()
+    expect(deposits).toHaveLength(0)
+
+    atTime(T0 + MANUAL_WITHDRAW_PAUSE_MS)
+    await checkAndFundChequebook()
+    expect(deposits).toHaveLength(1)
+  })
+
   it('two checks at the same time make one deposit', async () => {
     const deposits: string[] = []
 
