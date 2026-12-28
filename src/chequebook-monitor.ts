@@ -45,9 +45,30 @@ async function beeGet<T>(path: string): Promise<T> {
 async function beePost<T>(path: string): Promise<T> {
   const res = await fetchWithTimeout(`${getBeeUrl()}${path}`, { method: 'POST', headers: getAuthHeaders() }, 30_000)
 
-  if (!res.ok) throw new Error(`Bee ${path}: ${res.status}`)
+  if (!res.ok) throw Object.assign(new Error(`Bee ${path}: ${res.status}`), { status: res.status })
 
   return res.json() as Promise<T>
+}
+
+/**
+ * After a deposit is sent, no other for this long. Bee answers a deposit with
+ * the transaction's hash as soon as it is SENT (pkg/api/chequebook.go, 2.8.5:
+ * no wait for the receipt), so until it is mined the chequebook still reads
+ * low — and the next check, a minute later, deposited again. The same holds
+ * when the answer never came or was a 5xx: sent or not, we can't know.
+ * Kept in memory: a deposit only moves the user's own xBZZ between wallet
+ * and chequebook, so one repeated after a restart costs a fee, not funds.
+ */
+export const DEPOSIT_COOLDOWN_MS = 10 * 60_000
+
+let depositSentAt: number | null = null
+let cooldownLogged = false
+
+export function resetChequebookMonitorForTests(): void {
+  depositSentAt = null
+  cooldownLogged = false
+  inFlight = false
+  failureLogged = false
 }
 
 interface ChequebookBalance {
@@ -113,9 +134,31 @@ export async function checkAndFundChequebook() {
       return
     }
 
+    if (depositSentAt !== null && Date.now() - depositSentAt < DEPOSIT_COOLDOWN_MS) {
+      if (!cooldownLogged) {
+        cooldownLogged = true
+        logger.info('Chequebook still low after a deposit was sent — waiting for it before sending another')
+      }
+
+      return
+    }
+
     logger.info(`Depositing ${depositAmount} PLUR into chequebook`)
-    await beePost(`/chequebook/deposit?amount=${depositAmount}`)
-    logger.info('Chequebook deposit successful')
+    // Noted before it is sent: a deposit with no answer may still go through.
+    depositSentAt = Date.now()
+    cooldownLogged = false
+
+    try {
+      await beePost(`/chequebook/deposit?amount=${depositAmount}`)
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status
+
+      // Bee refused it outright (4xx: e.g. not enough funds) — nothing was sent.
+      if (typeof status === 'number' && status >= 400 && status < 500) depositSentAt = null
+
+      throw error
+    }
+    logger.info('Chequebook deposit sent')
     // Feed-only record (#138): internal rebalancing the bell should remember
     // without interrupting anyone — no desktop notification, and repeats
     // within a day stay out of the bell (the Activity list still shows every
