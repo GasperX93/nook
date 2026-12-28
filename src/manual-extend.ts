@@ -139,6 +139,15 @@ export async function runManualExtend(body: unknown, deps: ManualExtendDeps): Pr
 
     if (topup.status === 402) return refuse(402, NOT_ENOUGH_MESSAGE)
 
+    // Any other 5xx: Bee answers 500 for errors it has no name for, also after
+    // the payment was sent (as auto-extend treats it, extend-monitor.ts).
+    if (topup.status >= 500) {
+      return refuse(
+        topup.status,
+        `The node gave no clear answer (${topup.status}), so the extension may still go through. Check the drive in a few minutes before trying again.`,
+      )
+    }
+
     return refuse(topup.status, message ?? `The node answered ${topup.status}`)
   }
   await topup.body?.cancel().catch((): void => undefined)

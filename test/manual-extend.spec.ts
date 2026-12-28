@@ -163,6 +163,16 @@ describe('manual extend', () => {
     expect(resized(b)).toEqual([])
   })
 
+  it('a 500 on the payment is not called a failure: it may still go through', async () => {
+    const b = bee({ '/stamps/topup/': () => new Response('{"code":500,"message":"boom"}', { status: 500 }) })
+    const answer = await runManualExtend({ batchId: BATCH, amount: '4000', depth: 22 }, b.deps)
+
+    expect(answer.status).toBe(500)
+    expect(String(answer.body.message)).toMatch(/may still go through/)
+    expect(b.recorded).toEqual([])
+    expect(resized(b)).toEqual([])
+  })
+
   it('a payment with no answer at all is "still being confirmed" too', async () => {
     const b = bee({ '/stamps/topup/': () => new Error('The operation was aborted') })
     const answer = await runManualExtend({ batchId: BATCH, amount: '1000' }, b.deps)
