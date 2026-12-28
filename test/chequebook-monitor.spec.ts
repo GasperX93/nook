@@ -21,12 +21,14 @@ import { mkdirSync, rmSync } from 'fs'
 import {
   checkAndFundChequebook,
   DEPOSIT_COOLDOWN_MS,
+  DEPOSIT_RECEIPT_WAIT_MS,
   MANUAL_WITHDRAW_PAUSE_MS,
   pauseChequebookRefill,
   resetChequebookMonitorForTests,
 } from '../src/chequebook-monitor'
 import { fetchWithTimeout } from '../src/fetch-timeout'
 import { isOwnBee } from '../src/foreign-bee'
+import { loadNotifications } from '../src/notifications'
 
 const DATA = 'test/data/chequebook-monitor-spec'
 
@@ -38,6 +40,8 @@ function cleanUp() {
 beforeEach(() => {
   cleanUp()
   resetChequebookMonitorForTests()
+  receiptStatus = null
+  chequebookBalance = '0'
   jest.restoreAllMocks()
 })
 afterAll(cleanUp)
@@ -50,19 +54,33 @@ function atTime(ms: number) {
 const T0 = 1_800_000_000_000
 
 /** A Bee with a low chequebook and a funded wallet. Deposits are counted, and slow. */
+const DEPOSIT_HASH = '0xabababababababababababababababababababababababababababababababab'
+/** What the chain says about the deposit: no receipt yet (null), or its status. */
+let receiptStatus: string | null = null
+/** Balance the chequebook reports; '0' is low. */
+let chequebookBalance = '0'
+
 function lowChequebookBee(deposits: string[]) {
   ;(fetchWithTimeout as jest.Mock).mockImplementation(async (url: string, init?: { method?: string }) => {
+    if (!url.startsWith('http://127.0.0.1:1633')) {
+      // The chain: only the receipt of the deposit is asked for.
+      return new Response(JSON.stringify({ result: receiptStatus === null ? null : { status: receiptStatus } }), {
+        status: 200,
+      })
+    }
     const path = url.replace('http://127.0.0.1:1633', '')
 
     if (path.startsWith('/chequebook/deposit') && init?.method === 'POST') {
       deposits.push(path)
       await new Promise(resolve => setTimeout(resolve, 20))
 
-      return new Response(JSON.stringify({ transactionHash: '0x1' }), { status: 200 })
+      return new Response(JSON.stringify({ transactionHash: DEPOSIT_HASH }), { status: 200 })
     }
 
     if (path === '/chequebook/balance') {
-      return new Response(JSON.stringify({ totalBalance: '0', availableBalance: '0' }), { status: 200 })
+      return new Response(JSON.stringify({ totalBalance: chequebookBalance, availableBalance: chequebookBalance }), {
+        status: 200,
+      })
     }
 
     if (path === '/wallet') {
@@ -200,5 +218,64 @@ describe('chequebook monitor', () => {
     await checkAndFundChequebook()
 
     expect(deposits).toHaveLength(1)
+  })
+
+  // Bee answers when the deposit is SENT. One that never arrived was shown
+  // as a "Bandwidth deposit" all the same.
+  describe('the deposit is reported when the chain confirms it', () => {
+    const funded = () => loadNotifications().filter(n => n.type === 'chequebook-funded')
+
+    it('not when it is sent; on a later check, once its receipt is there', async () => {
+      const deposits: string[] = []
+
+      lowChequebookBee(deposits)
+      atTime(T0)
+      await checkAndFundChequebook()
+      expect(deposits).toHaveLength(1)
+      expect(funded()).toHaveLength(0)
+
+      atTime(T0 + 60_000)
+      await checkAndFundChequebook()
+      expect(funded()).toHaveLength(0)
+
+      receiptStatus = '0x1'
+      atTime(T0 + 120_000)
+      await checkAndFundChequebook()
+      expect(funded()).toHaveLength(1)
+
+      // Once only.
+      atTime(T0 + 180_000)
+      await checkAndFundChequebook()
+      expect(funded()).toHaveLength(1)
+    })
+
+    it('a deposit that failed on the chain is never reported', async () => {
+      lowChequebookBee([])
+      atTime(T0)
+      await checkAndFundChequebook()
+      receiptStatus = '0x0'
+      atTime(T0 + 60_000)
+      await checkAndFundChequebook()
+      receiptStatus = '0x1'
+      atTime(T0 + 120_000)
+      await checkAndFundChequebook()
+
+      expect(funded()).toHaveLength(0)
+    })
+
+    it('no receipt for 30 minutes: given up, never reported', async () => {
+      lowChequebookBee([])
+      atTime(T0)
+      await checkAndFundChequebook()
+      // Full again by other means, so no second deposit is sent in this test.
+      chequebookBalance = '90000000000000000'
+      atTime(T0 + DEPOSIT_RECEIPT_WAIT_MS)
+      await checkAndFundChequebook()
+      receiptStatus = '0x1'
+      atTime(T0 + DEPOSIT_RECEIPT_WAIT_MS + 60_000)
+      await checkAndFundChequebook()
+
+      expect(funded()).toHaveLength(0)
+    })
   })
 })
