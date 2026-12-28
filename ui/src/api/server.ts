@@ -72,6 +72,8 @@ export interface ActivityRow {
 export interface WalletActivity {
   rows: ActivityRow[]
   degraded: boolean
+  /** `chain`: xBZZ transfers read from the chain (no plain xDAI transfers); `ledger`: Nook's own records only. */
+  source?: 'explorer' | 'chain' | 'ledger'
 }
 
 export interface NookNotification {

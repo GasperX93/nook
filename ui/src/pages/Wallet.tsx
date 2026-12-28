@@ -467,7 +467,9 @@ export default function Wallet() {
             <div className="px-5 pb-5">
               {activity?.degraded && (
                 <p className="text-[11px] mb-2" style={{ color: '#f59e0b' }}>
-                  Block explorer unreachable — showing Nook's own records only.
+                  {activity.source === 'chain'
+                    ? 'Block explorer unreachable — showing xBZZ movements of the last weeks, read from the chain. Plain xDAI transfers are not included.'
+                    : "Block explorer unreachable — showing Nook's own records only."}
                 </p>
               )}
               {activity && activity.rows.length === 0 && (

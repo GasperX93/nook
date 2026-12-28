@@ -10,6 +10,7 @@ import { loadNotifications } from './notifications'
 import { getPath } from './path'
 import { loadPurchases } from './purchases'
 import { NOTIFY_REGISTRY_ADDRESS } from './blockchain'
+import { readBzzTransfers, type RpcCall } from './chain-transfers'
 
 /**
  * Wallet activity (#139) — the audit surface for a wallet that Nook spends
@@ -50,8 +51,14 @@ export interface ActivityRow {
 
 export interface WalletActivity {
   rows: ActivityRow[]
-  /** True when the explorer API was unreachable and rows are ledger-only. */
+  /** True when the explorer API was unreachable: the rows are not the full history. */
   degraded: boolean
+  /**
+   * Where the rows come from. `chain`: xBZZ transfers read from the chain's
+   * logs (no plain xDAI transfers, limited look-back). `ledger`: only what
+   * Nook itself recorded.
+   */
+  source: 'explorer' | 'chain' | 'ledger'
 }
 
 const BZZ_DECIMALS = BigInt('10000000000000000')
@@ -302,7 +309,7 @@ const realBeeFetch: ActivityFetch = async url => {
 export async function getWalletActivity(
   fetchFn: ActivityFetch = realFetch,
   beeFetch: ActivityFetch = realBeeFetch,
-  opts: { fresh?: boolean } = {},
+  opts: { fresh?: boolean; rpc?: RpcCall } = {},
 ): Promise<WalletActivity> {
   // `fresh`: the UI just moved funds and is waiting for the tx to show up
   // (R7-4) — skip the minute-long cache for these few follow-up reads.
@@ -398,13 +405,41 @@ export async function getWalletActivity(
     }
 
     rows.sort((a, b) => b.at - a.at)
-    const data: WalletActivity = { rows: rows.slice(0, 50), degraded: false }
+    const data: WalletActivity = { rows: rows.slice(0, 50), degraded: false, source: 'explorer' }
 
     cache = { at: Date.now(), data }
 
     return data
   } catch (error) {
-    logger.info(`wallet-activity: no explorer data (${error}) — serving ledger-only`)
+    // Second source: the chain itself, for xBZZ. Kept for a few minutes — it
+    // costs a dozen RPC requests, and the dashboard asks every few seconds
+    // after funds move.
+    if (address) {
+      const keepMs = opts.fresh ? CHAIN_FRESH_MS : CHAIN_CACHE_MS
+
+      if (chainCache && chainCache.address === address && Date.now() - chainCache.at < keepMs) return chainCache.data
+
+      try {
+        const data = await chainActivity(address, ledger, beeFetch, opts.rpc)
+
+        if (!chainLogged) {
+          logger.info(`wallet-activity: no explorer data (${error}) — serving xBZZ transfers from the chain`)
+        }
+        chainLogged = true
+        ledgerLogged = false
+        chainCache = { at: Date.now(), address, data }
+
+        return data
+      } catch (chainError) {
+        if (!ledgerLogged) {
+          logger.info(
+            `wallet-activity: no explorer data (${error}), none from the chain (${chainError}) — serving ledger-only`,
+          )
+        }
+        ledgerLogged = true
+        chainLogged = false
+      }
+    }
 
     // Ledger-only fallback: what Nook itself recorded, no hashes.
     const rows: ActivityRow[] = ledger
@@ -418,11 +453,56 @@ export async function getWalletActivity(
       .sort((a, b) => b.at - a.at)
       .slice(0, 50)
 
-    return { rows, degraded: true }
+    return { rows, degraded: true, source: 'ledger' }
   }
+}
+
+// ─── Second source: the chain's logs ─────────────────────────────────────────
+
+const CHAIN_CACHE_MS = 5 * 60_000
+/** Right after funds moved the dashboard asks for fresh data several times: still not more often than this. */
+const CHAIN_FRESH_MS = 30_000
+
+let chainCache: { at: number; address: string; data: WalletActivity } | null = null
+// Said once per change of source, not on every request.
+let chainLogged = false
+let ledgerLogged = false
+
+async function chainActivity(
+  address: string,
+  ledger: LedgerEntry[],
+  beeFetch: ActivityFetch,
+  rpc?: RpcCall,
+): Promise<WalletActivity> {
+  const transfers = await readBzzTransfers(address, BZZ_TOKEN_ADDRESS, rpc)
+  const rows: ActivityRow[] = transfers.slice(0, 50).map(t => {
+    const row: ActivityRow = {
+      hash: t.hash,
+      at: t.at,
+      direction: t.direction,
+      asset: 'xBZZ',
+      amount: formatUnits(t.value, BZZ_DECIMALS),
+      counterparty: t.counterparty,
+    }
+
+    row.label = labelFor(row, t.value, ledger, undefined, new Map())
+
+    return row
+  })
+  const unlabeledOut = rows.filter(r => r.direction === 'out' && !r.label)
+  const chequebook = unlabeledOut.length > 0 ? await chequebookAddress(beeFetch) : null
+
+  for (const r of unlabeledOut) {
+    if (chequebook && r.counterparty === chequebook) r.label = BANDWIDTH_DEPOSIT
+  }
+
+  return { rows, degraded: true, source: 'chain' }
 }
 
 /** Test seam — the cache would otherwise leak between specs. */
 export function resetActivityCacheForTests(): void {
   cache = null
+  chainCache = null
+  chainLogged = false
+  ledgerLogged = false
 }
