@@ -21,8 +21,8 @@ export type BeeFetch = (path: string, init?: RequestInit, timeoutMs?: number) =>
 export interface ManualExtendDeps {
   beeFetch: BeeFetch
   isReclaimable: (batchId: string) => boolean
-  /** The node on the API port is Nook's own (foreign-bee.ts). */
-  isOwnBee: () => Promise<boolean>
+  /** Nook found another node on its ports at launch (foreign-bee.ts, the blocking screen). */
+  isForeignBee: () => boolean
   recordTopup: (record: { batchId: string; label?: string; amountPlur: string }) => void
   log: (message: string) => void
 }
@@ -75,7 +75,8 @@ export async function runManualExtend(body: unknown, deps: ManualExtendDeps): Pr
   // behind that was priced for the bigger size.
   if (resize && deps.isReclaimable(batchId)) return refuse(409, SIZE_CHANGE_REFUSED_MESSAGE)
 
-  if (!(await deps.isOwnBee())) return refuse(409, 'The node on port 1633 is not Nook’s own — nothing was paid.')
+  // As the /bee-api proxy does: never pay from a node Nook knows is not its own.
+  if (deps.isForeignBee()) return refuse(503, 'Another node is using Nook’s ports. Nothing was paid.')
 
   // The size the chain has: the contract charges amount × 2^(that depth).
   // /stamps can show an older, smaller size (lib/extend-plan.ts in the UI).

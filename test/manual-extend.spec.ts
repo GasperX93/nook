@@ -45,7 +45,7 @@ function bee(answers: Record<string, () => Answer> = {}, opts: { reclaimable?: b
         return answer
       },
       isReclaimable: () => Boolean(opts.reclaimable),
-      isOwnBee: async () => opts.own ?? true,
+      isForeignBee: () => opts.own === false,
       recordTopup: record => recorded.push(record),
       log: () => undefined,
     },
@@ -124,11 +124,11 @@ describe('manual extend', () => {
     expect(paid(b)).toEqual([])
   })
 
-  it('pays nothing when the node on the port is not Nook’s own', async () => {
+  it('pays nothing when another node holds Nook’s ports', async () => {
     const b = bee({}, { own: false })
     const answer = await runManualExtend({ batchId: BATCH, amount: '1000' }, b.deps)
 
-    expect(answer.status).toBe(409)
+    expect(answer.status).toBe(503)
     expect(b.calls).toEqual([])
   })
 

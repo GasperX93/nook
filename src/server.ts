@@ -25,7 +25,7 @@ import {
 import { clearIdentityCache, isIdentityCacheAvailable, readIdentityCache, writeIdentityCache } from './identity-cache'
 import { isBackupAddress, readContactBackup, writeContactBackup } from './contact-backup'
 import { readConfigYaml, readWalletPasswordOrThrow, writeConfigYaml } from './config'
-import { getForeignBee, isOwnBee } from './foreign-bee'
+import { getForeignBee } from './foreign-bee'
 import { checkFundingNow } from './funding-monitor'
 import { runLauncher } from './launcher'
 import { BeeManager } from './lifecycle'
@@ -689,7 +689,7 @@ export function runServer() {
         )
       },
       isReclaimable: isReclaimableBatch,
-      isOwnBee: async () => isOwnBee(),
+      isForeignBee: () => Boolean(getForeignBee()),
       recordTopup: record => recordPurchase({ kind: 'topup', ...record }),
       log: message => logger.info(message),
     })

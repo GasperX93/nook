@@ -69,7 +69,8 @@ describe('input checks', () => {
     expect(isCollectionPath('../../wallet')).toBe(false)
     expect(isCollectionPath('a/../b')).toBe(false)
     expect(isCollectionPath('a/./b')).toBe(false)
-    expect(isCollectionPath('a\\..\\b')).toBe(false)
+    // One part once encoded (a%5C..%5Cb): a file may be named like this.
+    expect(isCollectionPath('a\\..\\b')).toBe(true)
     expect(isCollectionPath(undefined)).toBe(false)
   })
 })

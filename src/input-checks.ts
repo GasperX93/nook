@@ -37,10 +37,11 @@ export function isBatchDepth(value: unknown): value is number {
 
 /**
  * A path inside a collection, safe to append to a Bee URL: no `.` or `..`
- * part (fetch would resolve those and leave the collection), no backslash.
+ * part (fetch would resolve those and leave the collection). Every part is
+ * percent-encoded by the caller, so any other character is harmless.
  */
 export function isCollectionPath(value: unknown): value is string {
-  if (typeof value !== 'string' || value.includes('\\')) return false
+  if (typeof value !== 'string') return false
 
   return value.split('/').every(part => part !== '.' && part !== '..')
 }

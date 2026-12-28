@@ -36,6 +36,7 @@ import {
   depthToBytes,
   depthToCapacity,
   DURATION_PRESETS,
+  getBeeUrl,
   swarmContentUrl,
   plurToBzz,
   SIZE_PRESETS,
@@ -674,10 +675,14 @@ function ExtendModal({
     }
     setExtendError(null)
     setSubmitting(true)
+    let paying = false
+    let paid = false
+
     try {
       let notice: string | null = null
 
       if (purchaseStaged && cost) {
+        paying = true
         // Done by Nook's server (src/manual-extend.ts): it pays for the time
         // first (the per-chunk amount is already scaled for the size change,
         // see extend-plan), puts the payment on record, then changes the size.
@@ -688,6 +693,13 @@ function ExtendModal({
         // 'pending': sent, not confirmed yet — it usually lands, so the card
         // shows the drive growing. 'failed': the size stays as it is.
         if (willDilute && result.resized !== 'failed') useDriveResize.getState().start(stamp.batchID, plan.depth)
+
+        // Paid. Whatever fails after this line, the window must not offer
+        // the same purchase again: unstage it.
+        paying = false
+        paid = true
+        setCapacityEnabled(false)
+        setDurationEnabled(false)
 
         if (result.resized === 'pending' || result.resized === 'failed') {
           notice = result.message ?? 'The payment went through, but the size has not changed.'
@@ -707,7 +719,13 @@ function ExtendModal({
     } catch (err: any) {
       // The server's own words: "still being confirmed — don't repeat it yet"
       // for a payment of unknown fate, "Not enough xBZZ" for a refused one.
-      setExtendError(err?.message ?? 'Failed to extend drive.')
+      const message = err?.message ?? 'Failed to extend drive.'
+
+      setExtendError(
+        paid && !paying
+          ? `The drive was extended and paid for. Only the automatic extension setting was not saved: ${message}`
+          : message,
+      )
     } finally {
       setSubmitting(false)
     }
@@ -1416,7 +1434,8 @@ function RecordRow({
           <Lock size={12} style={{ color: 'rgb(var(--accent))' }} />
         ) : record.type === 'file' && isImageFile(record.name) ? (
           <img
-            src={swarmContentUrl(record.hash)}
+            // Not a link: fetched by the page itself, so through the API base.
+            src={`${getBeeUrl()}/bzz/${record.hash}/`}
             // Asked like the download (with CORS): a plain image request got an
             // answer without the CORS header, the browser cached it, and the
             // download then reused it and was blocked.
