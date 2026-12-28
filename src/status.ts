@@ -45,7 +45,12 @@ export function getStatus() {
     return status
   }
 
-  status.config = configWithoutSecrets(readConfigYaml())
+  // An empty or damaged config.yaml must not take /status down with it.
+  try {
+    status.config = configWithoutSecrets(readConfigYaml())
+  } catch {
+    status.config = {}
+  }
   status.address = readEthereumAddress()
 
   return status
@@ -57,6 +62,8 @@ export function getStatus() {
  * uses GET /config), so it does not leave the main process here.
  */
 export function configWithoutSecrets(config: Record<string, any>): Record<string, any> {
+  // An empty file parses to nothing, a broken one to a string or a list.
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return {}
   const { password: _password, ...rest } = config
 
   return rest
