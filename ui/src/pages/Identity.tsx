@@ -8,7 +8,7 @@ import { Button } from '../components/ui/button'
 import { useDerivedKey } from '../hooks/useDerivedKey'
 import { bytesToHex } from '../lib/hex'
 import { getPublishConsent, setPublishConsent } from '../lib/publish-consent'
-import { pickMessagingStamp } from '../lib/system-stamp'
+import { pickMessagingStamp, reclaimableIdSet } from '../lib/system-stamp'
 import { publishIdentity } from '../notify/publish-identity'
 import { encodeShareLink } from '../notify/share-link'
 import { isIdentityPublished, isOnboardingDismissed, markOnboardingDismissed } from '../notify/storage'
@@ -31,7 +31,7 @@ export default function Identity() {
   const [autoPublishConsent, setAutoPublishConsent] = useState(getPublishConsent)
 
   const { data: reclaimable } = useReclaimableDrives()
-  const reclaimableIds = new Set((reclaimable ?? []).map(d => d.batchId))
+  const reclaimableIds = reclaimableIdSet(reclaimable)
   // System batch first (#130); drive batches are the graceful fallback.
   const stampId = pickMessagingStamp(stamps, reclaimableIds)?.batchID ?? null
   const myAddress = signer?.getAddress() ?? null

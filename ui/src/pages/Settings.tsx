@@ -18,7 +18,7 @@ import { Switch } from '../components/ui/switch'
 import { serverApi } from '../api/server'
 import { useAppUpdate } from '../hooks/useAppUpdate'
 import { FEEDBACK_URL } from '../lib/links'
-import { isReserveBatch, isSystemStamp } from '../lib/system-stamp'
+import { isReserveBatch, isSystemStamp, SYSTEM_STAMP_MONTHS } from '../lib/system-stamp'
 import { useAppStore } from '../store/app'
 
 type SettingsTab = 'general' | 'network'
@@ -87,7 +87,7 @@ export default function Settings() {
     if (!systemStamp || renewSaving) return
     setRenewSaving(true)
     try {
-      await serverApi.setAutoExtend(systemStamp.batchID, next, 3)
+      await serverApi.setAutoExtend(systemStamp.batchID, next, SYSTEM_STAMP_MONTHS)
       setAutoRenewOn(next)
     } catch {
       // keep old state

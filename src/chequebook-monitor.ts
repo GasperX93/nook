@@ -60,8 +60,15 @@ interface WalletInfo {
   nativeTokenBalance: string
 }
 
-async function checkAndFundChequebook() {
+/** One check at a time: the first check and the 60 s poll can overlap (a
+ * check takes up to a minute), and both would see the low balance and deposit. */
+let inFlight = false
+
+export async function checkAndFundChequebook() {
   if (getMode() !== 'light') return
+
+  if (inFlight) return
+  inFlight = true
 
   try {
     const balance = await beeGet<ChequebookBalance>('/chequebook/balance')
@@ -138,6 +145,8 @@ async function checkAndFundChequebook() {
     }
 
     return
+  } finally {
+    inFlight = false
   }
   failureLogged = false
 }

@@ -57,7 +57,7 @@ export function recordStart(nowMs: number): void {
 }
 
 /** Call when a Bee run ends. Uptime decides crash accounting. */
-export function recordExit(nowMs: number): void {
+export function recordExit(nowMs: number, stoppedByNook = false): void {
   const uptime = state.lastStartMs === null ? Number.POSITIVE_INFINITY : nowMs - state.lastStartMs
 
   if (uptime >= FAST_CRASH_MS) {
@@ -67,6 +67,10 @@ export function recordExit(nowMs: number): void {
 
     return
   }
+
+  // A short run that Nook itself ended (Stop or Restart soon after a start)
+  // is not a crash: five of those must not end in "crash loop".
+  if (stoppedByNook) return
 
   state.consecutiveFastCrashes++
 

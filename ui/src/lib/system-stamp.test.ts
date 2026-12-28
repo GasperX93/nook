@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { isReserveBatch, pickMessagingStamp, RETIRED_SYSTEM_STAMP_LABEL, SYSTEM_STAMP_LABEL } from './system-stamp'
+import {
+  classicDriveStamps,
+  isReserveBatch,
+  pickMessagingStamp as pickWith,
+  reclaimableIdSet,
+  RETIRED_SYSTEM_STAMP_LABEL,
+  SYSTEM_STAMP_LABEL,
+} from './system-stamp'
+
+/** The picker with the deletable-drive list loaded (empty unless given). */
+const pickMessagingStamp = (stamps: Parameters<typeof pickWith>[0], ids: Set<string> = new Set()) =>
+  pickWith(stamps, ids)
 
 // #130: identity/messaging prefer the reserved system batch; drive batches
 // are the graceful fallback (degraded), reclaimable batches never qualify.
@@ -10,6 +21,12 @@ const drive = { batchID: 'bb'.repeat(32), usable: true, label: 'Photos' }
 const reclaimable = { batchID: 'cc'.repeat(32), usable: true, label: 'Deletable' }
 
 describe('pickMessagingStamp', () => {
+  it('picks no drive while the deletable-drive list has not loaded — only the reserve', () => {
+    expect(pickWith([drive], undefined)).toBeNull()
+    expect(pickWith([reclaimable, drive], undefined)).toBeNull()
+    expect(pickWith([drive, system], undefined)).toEqual({ batchID: system.batchID, degraded: false })
+  })
+
   it('prefers the system batch and reports non-degraded', () => {
     expect(pickMessagingStamp([drive, system])).toEqual({ batchID: system.batchID, degraded: false })
   })
@@ -54,5 +71,20 @@ describe('pickMessagingStamp', () => {
   it('handles empty input', () => {
     expect(pickMessagingStamp(undefined)).toBeNull()
     expect(pickMessagingStamp([])).toBeNull()
+  })
+})
+
+describe('classicDriveStamps', () => {
+  it('is empty until the deletable-drive list has loaded', () => {
+    expect(classicDriveStamps([drive, reclaimable], undefined)).toEqual([])
+    expect(classicDriveStamps([drive, reclaimable], reclaimableIdSet(undefined))).toEqual([])
+  })
+
+  it('leaves out deletable drives and reserves once it has', () => {
+    const ids = reclaimableIdSet([{ batchId: reclaimable.batchID.toUpperCase() }])
+
+    expect(classicDriveStamps([drive, reclaimable, system], ids)).toEqual([drive])
+    expect(classicDriveStamps([drive], reclaimableIdSet([]))).toEqual([drive])
+    expect(classicDriveStamps(undefined, reclaimableIdSet([]))).toEqual([])
   })
 })

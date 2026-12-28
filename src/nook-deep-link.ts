@@ -24,6 +24,22 @@ export function extractNookUrl(argv: string[]): string | null {
   return argv.find(arg => arg.startsWith('nook://')) ?? null
 }
 
+export type SecondInstanceAction = { type: 'link'; url: string } | { type: 'dashboard' } | { type: 'none' }
+
+/**
+ * What the running Nook does when it is started again (Windows, Linux): a
+ * nook:// link is handled (or queued until the dashboard is up); a plain
+ * second start opens the dashboard — Nook has no window of its own to show.
+ * Before the dashboard is up there is nothing to open: startup opens it itself.
+ */
+export function secondInstanceAction(argv: string[], dashboardUp: boolean): SecondInstanceAction {
+  const url = extractNookUrl(argv)
+
+  if (url) return { type: 'link', url }
+
+  return dashboardUp ? { type: 'dashboard' } : { type: 'none' }
+}
+
 /**
  * Handle an incoming nook:// URL. If the app is ready, opens the dashboard
  * immediately. If not, queues it.

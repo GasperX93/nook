@@ -97,14 +97,33 @@ export function setAutoExtendSetting(batchId: string, enabled: boolean, months: 
   if (!Number.isInteger(months) || months < 1 || months > 24) throw new Error(`Invalid duration: ${months} months`)
   const settings = getAutoExtendSettings()
   const entry: AutoExtendEntry = { ...settings[id], enabled, months }
+  const out = entry.lastFailure
 
   // A fresh decision clears stale failure state either way: disabled drives
-  // shouldn't warn, and re-enabling deserves a clean retry.
-  delete entry.lastFailure
+  // shouldn't warn, and re-enabling deserves a clean retry. Except the note
+  // of an extension that is still out: saving the setting again (the failure
+  // banner sends people here) must not make the next pass pay a second time.
+  if (!(out?.pending && Date.now() - out.at < PENDING_CHARGE_MS)) delete entry.lastFailure
   settings[id] = entry
   saveSettings(settings)
 
   return entry
+}
+
+/**
+ * Change only the duration of a drive that already has a setting; everything
+ * else (on/off, a recorded failure, notice flags) stays. True when it changed.
+ */
+export function setAutoExtendMonths(batchId: string, months: number): boolean {
+  const id = batchId.toLowerCase()
+  const settings = getAutoExtendSettings()
+  const entry = settings[id]
+
+  if (!entry || entry.months === months) return false
+  settings[id] = { ...entry, months }
+  saveSettings(settings)
+
+  return true
 }
 
 /** Failures for /status — the UI banner keys on these. */
@@ -296,10 +315,16 @@ function recordFailure(batchId: string, reason: string, pending?: PendingCharge)
   const entry = settings[batchId]
 
   if (!entry) return
+  logger.error(`auto-extend failed for ${batchId.slice(0, 8)}: ${reason}`)
+  const out = entry.lastFailure
+
+  // A later failure of another kind (the drive could not be read while Bee
+  // was starting, say) must not replace the note of an extension that is
+  // still out: without it the next pass would pay a second time.
+  if (!pending && out?.pending && Date.now() - out.at < PENDING_CHARGE_MS) return
   entry.lastFailure = { at: Date.now(), reason, ...(pending ? { pending } : {}) }
   settings[batchId] = entry
   saveSettings(settings)
-  logger.error(`auto-extend failed for ${batchId.slice(0, 8)}: ${reason}`)
 }
 
 /** The drive is gone from the chain: one bell notice, then auto-extend off. */
@@ -466,6 +491,15 @@ async function checkOneBatch(
       return BigInt(0)
     }
 
+    // An extension whose fate is unknown is still out: paying now could pay
+    // twice. Wait until the drive shows it (handled above) or until it is old
+    // enough to be taken as lost.
+    if (entry.lastFailure?.pending && Date.now() - entry.lastFailure.at < PENDING_CHARGE_MS) {
+      logger.info(`auto-extend: ${batchId.slice(0, 8)} has an extension still out — not paying again yet`)
+
+      return BigInt(0)
+    }
+
     if (totalCost > bzzBalance) {
       recordFailure(batchId, `Not enough xBZZ (needs ~${costXbzz} xBZZ)`)
 
@@ -499,25 +533,46 @@ async function checkOneBatch(
       return BigInt(0)
     }
 
-    // Chain transaction — generous timeout, mined before Bee responds.
-    const topup = await beeFetch(`/stamps/topup/${batchId}/${amount.toString()}`, { method: 'PATCH' }, 180_000)
+    // What is put on record when the payment's fate is unknown: later passes
+    // hold off (above) and, once the drive shows it, record the charge.
+    const out: PendingCharge = {
+      driveLabel: label,
+      months: entry.months,
+      amountXbzz: costXbzz,
+      amountPlur: totalCost.toString(),
+      ttlBefore: fresh.ttl,
+    }
+    let topup: Response
+
+    try {
+      // Chain transaction — generous timeout, mined before Bee responds.
+      topup = await beeFetch(`/stamps/topup/${batchId}/${amount.toString()}`, { method: 'PATCH' }, 180_000)
+    } catch (error) {
+      // No answer at all (Bee stopped, the request was cut off): it may have
+      // been sent.
+      logger.error(`auto-extend: no answer for ${batchId.slice(0, 8)}: ${String((error as Error)?.message ?? error)}`)
+      recordFailure(batchId, 'The node gave no answer — the extension may still go through', out)
+
+      return BigInt(0)
+    }
 
     if (topup.status === 504) {
-      // Not failed: Bee stopped waiting after 120 s. The next pass reads the
-      // drive's time again before it pays, so this is not paid twice.
-      recordFailure(batchId, 'The extension is still being confirmed on the network', {
-        driveLabel: label,
-        months: entry.months,
-        amountXbzz: costXbzz,
-        amountPlur: totalCost.toString(),
-        ttlBefore: fresh.ttl,
-      })
+      // Not failed: Bee stopped waiting after 120 s.
+      recordFailure(batchId, 'The extension is still being confirmed on the network', out)
 
       return BigInt(0)
     }
 
     if (!topup.ok) {
-      recordFailure(batchId, `Extension transaction failed (${topup.status})`)
+      // 5xx: Bee answers 500 for errors it has no name for, also after the
+      // payment was sent (pending-purchase.ts) — unknown. 4xx: refused.
+      recordFailure(
+        batchId,
+        topup.status >= 500
+          ? `The node gave no clear answer (${topup.status}) — the extension may still go through`
+          : `Extension transaction failed (${topup.status})`,
+        topup.status >= 500 ? out : undefined,
+      )
 
       return BigInt(0)
     }

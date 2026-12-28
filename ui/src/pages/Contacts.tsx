@@ -7,7 +7,7 @@ import Messages, { ConnectionStatusBadge } from '../apps/Messages'
 import { useAddresses, useReclaimableDrives, useStamps } from '../api/queries'
 import { useDerivedKey } from '../hooks/useDerivedKey'
 import { bytesToHex } from '../lib/hex'
-import { pickMessagingStamp } from '../lib/system-stamp'
+import { pickMessagingStamp, reclaimableIdSet } from '../lib/system-stamp'
 import { movedFromLegacyIdentity } from '../notify/active-identity'
 import { deriveConnectionState, getMyDisplayName, hasInboundSince, markInviteAccepted } from '../notify/contact-state'
 import { sendInviteAck } from '../notify/invite-ack'
@@ -233,7 +233,7 @@ export default function Contacts() {
       // "connected" (best-effort; no on-chain cost, we're mutual contacts now).
       // Same space as every other message — never a deletable drive (its
       // slots are ledger-managed; a Bee-stamped write is refused, #99).
-      const stampId = pickMessagingStamp(stamps, new Set((reclaimable ?? []).map(d => d.batchId)))?.batchID ?? ''
+      const stampId = pickMessagingStamp(stamps, reclaimableIdSet(reclaimable))?.batchID ?? ''
 
       if (signer && stampId) {
         void sendInviteAck(bee, signer, stampId, senderContact, getMyDisplayName() || swarmIdAccount?.name || '')

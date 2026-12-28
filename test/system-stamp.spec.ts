@@ -16,7 +16,7 @@ jest.mock('../src/funding-monitor', () => ({ getMode: jest.fn(() => 'light') }))
 // The node on 1633 is Nook's own in these tests (the R5-11 spending guard).
 jest.mock('../src/foreign-bee', () => ({ isOwnBee: jest.fn(async () => true) }))
 
-import { mkdirSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 
 import { getAutoExtendSettings, setAutoExtendSetting } from '../src/extend-monitor'
 import { getMode } from '../src/funding-monitor'
@@ -309,6 +309,19 @@ describe('replacing the reserve (0.7.2)', () => {
     expect(exact.buys).toHaveLength(0)
   })
 
+  // Until 0.7.8 the Settings switch saved 3 months for the reserve.
+  it('sets the reserve’s auto-extend back to 1 month, keeps on/off, and leaves drives alone', async () => {
+    const drive = 'f'.repeat(64)
+    const bee = makeBee({ reserve: { depth: 18, bucketDepth: 16, utilizationRatio: 0.1 } })
+
+    setAutoExtendSetting(OLD, false, 3)
+    setAutoExtendSetting(drive, true, 3)
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(getAutoExtendSettings()[OLD]).toMatchObject({ enabled: false, months: 1 })
+    expect(getAutoExtendSettings()[drive]).toMatchObject({ enabled: true, months: 3 })
+  })
+
   it('never buys on a lagging chain', async () => {
     const lagging = makeBee({ reserve: { depth: 17, bucketDepth: 16, utilizationRatio: 1 }, lag: 500 })
 
@@ -317,7 +330,7 @@ describe('replacing the reserve (0.7.2)', () => {
   })
 
   it('a failed buy: retries after an hour, not every minute; stops after 3 with one bell', async () => {
-    const bee = makeBee({ reserve: { depth: 17, bucketDepth: 16, utilizationRatio: 1 }, buyStatus: 500 })
+    const bee = makeBee({ reserve: { depth: 17, bucketDepth: 16, utilizationRatio: 1 }, buyStatus: 400 })
     const now = Date.now()
     const clock = jest.spyOn(Date, 'now')
 
@@ -406,6 +419,106 @@ describe('replacing the reserve (0.7.2)', () => {
     expect(await runSystemStampCheck(bee.fetch)).toBe('bought')
     expect(bee.labels).toEqual([{ path: `/stamps/${BATCH}`, label: SYSTEM_STAMP_LABEL }])
     expect(bee.buys).toHaveLength(1)
+  })
+
+  // Bee answers 500 for errors it has no name for, also after the payment was sent.
+  it('a purchase Bee answers with 500 is not bought again at once, and is taken over when it is mined', async () => {
+    const bee = makeBee({ buyStatus: 500 })
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('failed')
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.buys).toHaveLength(1)
+
+    bee.listBought({ label: 'recovered' })
+    expect(await runSystemStampCheck(bee.fetch)).toBe('bought')
+    expect(bee.buys).toHaveLength(1)
+  })
+
+  it('a purchase answered with 500 is tried again after an hour, and stops after 3', async () => {
+    const bee = makeBee({ buyStatus: 500 })
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now')
+
+    try {
+      clock.mockReturnValue(now)
+      expect(await runSystemStampCheck(bee.fetch)).toBe('failed')
+      clock.mockReturnValue(now + 61 * 60_000)
+      await runSystemStampCheck(bee.fetch)
+      clock.mockReturnValue(now + 122 * 60_000)
+      await runSystemStampCheck(bee.fetch)
+      expect(bee.buys).toHaveLength(3)
+
+      clock.mockReturnValue(now + 300 * 60_000)
+      await runSystemStampCheck(bee.fetch)
+      expect(bee.buys).toHaveLength(3)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  // A restart clears the failure count; the unanswered purchase is still watched.
+  it('a restart 45 minutes after an unanswered purchase does not buy a second reserve', async () => {
+    const bee = makeBee({})
+    const sentAt = Date.now() - 45 * 60_000
+
+    writeFileSync(
+      `${DATA}/system-stamp.json`,
+      JSON.stringify({ buySentAt: sentAt, pendingBuy: { sentAt, knownIds: [], amountPerChunk: '1' } }),
+    )
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('exists')
+    expect(bee.buys).toHaveLength(0)
+  })
+
+  it('a refused purchase (4xx) leaves no note behind', async () => {
+    const bee = makeBee({ buyStatus: 400 })
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('failed')
+    const state = JSON.parse(readFileSync(`${DATA}/system-stamp.json`, 'utf-8'))
+
+    expect(state.pendingBuy).toBeUndefined()
+    expect(state.buySentAt).toBeUndefined()
+  })
+
+  it('an old note of a purchase that never arrived is dropped, and takes no batch listed later', async () => {
+    const other = 'd'.repeat(64)
+    const bee = makeBee({})
+    const sentAt = Date.now() - 61 * 60_000
+
+    // Three failed tries: nothing is bought any more, so nothing replaces the note.
+    writeFileSync(
+      `${DATA}/system-stamp.json`,
+      JSON.stringify({
+        buyFailures: 3,
+        lastBuyFailureAt: sentAt,
+        pendingBuy: { sentAt, knownIds: [], amountPerChunk: '1' },
+      }),
+    )
+
+    expect(await runSystemStampCheck(bee.fetch)).toBe('skipped')
+    expect(JSON.parse(readFileSync(`${DATA}/system-stamp.json`, 'utf-8')).pendingBuy).toBeUndefined()
+
+    // Someone else's purchase shows up under Bee's `recovered` label: not the reserve.
+    bee.stamps().push({ batchID: other, label: 'recovered', depth: 18, usable: true })
+    expect(await runSystemStampCheck(bee.fetch)).toBe('skipped')
+    expect(bee.labels).toEqual([])
+  })
+
+  it('the old note is kept while the node is behind the chain', async () => {
+    const bee = makeBee({ lag: 500 })
+    const sentAt = Date.now() - 61 * 60_000
+
+    writeFileSync(
+      `${DATA}/system-stamp.json`,
+      JSON.stringify({
+        buyFailures: 3,
+        lastBuyFailureAt: sentAt,
+        pendingBuy: { sentAt, knownIds: [], amountPerChunk: '1' },
+      }),
+    )
+
+    await runSystemStampCheck(bee.fetch)
+    expect(JSON.parse(readFileSync(`${DATA}/system-stamp.json`, 'utf-8')).pendingBuy).toBeDefined()
   })
 
   it('a batch Bee already listed before the purchase is never taken for it', async () => {
