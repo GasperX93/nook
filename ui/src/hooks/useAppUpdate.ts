@@ -10,9 +10,22 @@ import { serverApi } from '../api/server'
  * download link. While Nook restarts, the page reloads itself once the new
  * version answers, so the dashboard isn't left on the old code.
  */
+/**
+ * How long "Updating…" may last. The server gives up by itself when Nook
+ * cannot quit; this covers the other case — Nook quit and did not come back,
+ * so nothing is left to answer. The page keeps asking after this, and still
+ * reloads by itself once Nook is opened again.
+ */
+export const UPDATE_RESTART_LIMIT_MS = 2 * 60_000
+
+/** Shown when Nook closed for an update and has not come back. */
+export const NOT_BACK_HINT =
+  "Nook closed to update and hasn't come back. Open it again from Applications (Mac) or the Start menu (Windows); this page reloads by itself."
+
 export function useAppUpdate() {
   const queryClient = useQueryClient()
   const [clicked, setClicked] = useState(false)
+  const [notBack, setNotBack] = useState(false)
   const { data: info } = useQuery({
     queryKey: ['server', 'update'],
     queryFn: serverApi.getUpdateInfo,
@@ -50,6 +63,18 @@ export function useAppUpdate() {
     return () => clearInterval(timer)
   }, [busy, current])
 
+  // Restarting for too long: say so, with what to do.
+  useEffect(() => {
+    if (!busy) {
+      setNotBack(false)
+
+      return
+    }
+    const timer = setTimeout(() => setNotBack(true), UPDATE_RESTART_LIMIT_MS)
+
+    return () => clearTimeout(timer)
+  }, [busy])
+
   async function update() {
     setClicked(true)
     try {
@@ -60,5 +85,5 @@ export function useAppUpdate() {
     await queryClient.invalidateQueries({ queryKey: ['server', 'update'] })
   }
 
-  return { info, available, canInstall, stuck, reopen, busy, update }
+  return { info, available, canInstall, stuck, reopen, busy, notBack: busy && notBack, update }
 }

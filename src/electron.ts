@@ -56,7 +56,6 @@ function getTrayIcon() {
 export function runElectronTray() {
   app.whenReady().then(() => {
     if (app.dock) {
-      app.dock.setIcon(getAssetPath('nook_N_transparent_master.png'))
       app.dock.hide()
     }
 
