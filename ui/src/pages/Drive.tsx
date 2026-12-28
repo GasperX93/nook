@@ -703,6 +703,8 @@ function ExtendModal({
 
         if (result.resized === 'pending' || result.resized === 'failed') {
           notice = result.message ?? 'The payment went through, but the size has not changed.'
+          // Set now: it must stay on screen even if saving the setting below fails.
+          setPaidNotice(notice)
         }
         queryClient.refetchQueries({ queryKey: ['bee', 'stamps'] })
         queryClient.refetchQueries({ queryKey: ['bee', 'wallet'] })
@@ -714,18 +716,25 @@ function ExtendModal({
         queryClient.invalidateQueries({ queryKey: ['server', 'auto-extend'] })
       }
 
-      if (notice) setPaidNotice(notice)
-      else onClose()
+      if (!notice) onClose()
     } catch (err: any) {
       // The server's own words: "still being confirmed — don't repeat it yet"
       // for a payment of unknown fate, "Not enough xBZZ" for a refused one.
       const message = err?.message ?? 'Failed to extend drive.'
 
-      setExtendError(
-        paid && !paying
-          ? `The drive was extended and paid for. Only the automatic extension setting was not saved: ${message}`
-          : message,
-      )
+      if (paying && err?.pending === true) {
+        // The payment may be on its way. Like a paid one: the window offers
+        // only Done, so a second press cannot pay again.
+        setCapacityEnabled(false)
+        setDurationEnabled(false)
+        setPaidNotice(message)
+      } else {
+        setExtendError(
+          paid && !paying
+            ? `The drive was extended and paid for. Only the automatic extension setting was not saved: ${message}`
+            : message,
+        )
+      }
     } finally {
       setSubmitting(false)
     }

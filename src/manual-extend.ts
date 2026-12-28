@@ -142,10 +142,13 @@ export async function runManualExtend(body: unknown, deps: ManualExtendDeps): Pr
     // Any other 5xx: Bee answers 500 for errors it has no name for, also after
     // the payment was sent (as auto-extend treats it, extend-monitor.ts).
     if (topup.status >= 500) {
-      return refuse(
-        topup.status,
-        `The node gave no clear answer (${topup.status}), so the extension may still go through. Check the drive in a few minutes before trying again.`,
-      )
+      return {
+        status: topup.status,
+        body: {
+          message: `The node gave no clear answer (${topup.status}), so the extension may still go through. Check the drive in a few minutes before trying again.`,
+          pending: true,
+        },
+      }
     }
 
     return refuse(topup.status, message ?? `The node answered ${topup.status}`)
@@ -169,7 +172,10 @@ export async function runManualExtend(body: unknown, deps: ManualExtendDeps): Pr
 
       return { status: 200, body: { batchID: batchId, extended: true, resized: 'done' } }
     }
-    sizePending = dilute.status === 504
+    // The same rule as for the payment: 504 = Bee stopped waiting, any other
+    // 5xx = no clear answer, possibly after the change was sent. Only a 4xx
+    // refusal means the size did not change.
+    sizePending = dilute.status >= 500
     sizeProblem = (await beeMessage(dilute)) ?? `the node answered ${dilute.status}`
   } catch (error) {
     sizePending = true

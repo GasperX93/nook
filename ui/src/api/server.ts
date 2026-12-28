@@ -118,13 +118,16 @@ async function serverPost<T>(path: string, body: unknown): Promise<T> {
 
   if (!response.ok) {
     let message: string
+    let pending = false
     try {
       const body = await response.json()
       message = body.message ?? `${response.status} error`
+      pending = body.pending === true
     } catch {
       message = await response.text().catch(() => `${response.status} error`)
     }
-    throw new Error(message)
+    // `pending`: the server could not tell whether a payment went through.
+    throw Object.assign(new Error(message), { status: response.status, pending })
   }
 
   return response.json() as Promise<T>

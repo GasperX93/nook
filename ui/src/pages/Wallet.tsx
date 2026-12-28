@@ -551,7 +551,11 @@ export default function Wallet() {
               <input
                 type="number"
                 value={withdrawAmount}
-                onChange={e => setWithdrawAmount(e.target.value)}
+                onChange={e => {
+                  // Typed by hand: no longer "Max", even if the same text comes back.
+                  setMaxText(null)
+                  setWithdrawAmount(e.target.value)
+                }}
                 placeholder="0.00"
                 min="0"
                 className="w-full rounded-lg border px-3 py-2 text-sm pr-20 focus:outline-none"

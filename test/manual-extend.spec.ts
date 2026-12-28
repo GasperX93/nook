@@ -168,6 +168,7 @@ describe('manual extend', () => {
     const answer = await runManualExtend({ batchId: BATCH, amount: '4000', depth: 22 }, b.deps)
 
     expect(answer.status).toBe(500)
+    expect(answer.body.pending).toBe(true)
     expect(String(answer.body.message)).toMatch(/may still go through/)
     expect(b.recorded).toEqual([])
     expect(resized(b)).toEqual([])
@@ -203,9 +204,9 @@ describe('manual extend', () => {
   })
 
   // The case that used to invite a second payment: paid, then an error shown.
-  it('when only the size change fails, says the payment went through and has it on record', async () => {
+  it('when only the size change is refused, says the payment went through and has it on record', async () => {
     const b = bee({
-      '/stamps/dilute/': () => new Response('{"code":500,"message":"cannot dilute batch"}', { status: 500 }),
+      '/stamps/dilute/': () => new Response('{"code":400,"message":"cannot dilute batch"}', { status: 400 }),
     })
     const answer = await runManualExtend({ batchId: BATCH, amount: '4000', depth: 22 }, b.deps)
 
@@ -215,8 +216,13 @@ describe('manual extend', () => {
     expect(b.recorded).toHaveLength(1)
   })
 
-  it('a size change that got no answer is reported as still being confirmed, payment on record', async () => {
-    for (const answerFor of [() => new Response('{}', { status: 504 }), () => new Error('aborted')]) {
+  // A 500 too: Bee answers it for errors it has no name for, also after sending.
+  it('a size change with no clear answer is reported as still being confirmed, payment on record', async () => {
+    for (const answerFor of [
+      () => new Response('{}', { status: 504 }),
+      () => new Response('{"code":500,"message":"boom"}', { status: 500 }),
+      () => new Error('aborted'),
+    ]) {
       const b = bee({ '/stamps/dilute/': answerFor })
       const answer = await runManualExtend({ batchId: BATCH, amount: '4000', depth: 22 }, b.deps)
 

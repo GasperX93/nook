@@ -1188,6 +1188,7 @@ export function runServer() {
       }
 
       if (!response.ok) {
+        await response.body?.cancel().catch((): void => undefined)
         context.status = response.status
         context.body = { message: `ACT download failed: ${response.statusText}` }
 
@@ -1391,10 +1392,13 @@ export function runServer() {
       if (beePassword) headers.Authorization = `Bearer ${beePassword}`
 
       // The checked number, not the text that was sent.
-      const res = await fetch(`http://127.0.0.1:1633/chequebook/withdraw?amount=${requested.toString()}`, {
-        method: 'POST',
-        headers,
-      })
+      // Bee answers when the transaction is sent, not when it is mined; 30 s as
+      // for the monitor's deposit (chequebook-monitor.ts).
+      const res = await fetchWithTimeout(
+        `http://127.0.0.1:1633/chequebook/withdraw?amount=${requested.toString()}`,
+        { method: 'POST', headers },
+        30_000,
+      )
 
       if (!res.ok) {
         const text = await res.text()
