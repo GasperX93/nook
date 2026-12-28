@@ -18,7 +18,7 @@ import {
 import React, { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 
-import { beeApi, getBeeUrl, type Stamp, depthToBytes, driveSizeLabel } from '../api/bee'
+import { beeApi, swarmContentUrl, type Stamp, depthToBytes, driveSizeLabel } from '../api/bee'
 import { serverApi, type ReclaimableDrive, type ReclaimableFile } from '../api/server'
 import { fileListToEntries, readDroppedDirectory, type FileEntry } from '../utils/directory'
 import { useTransfersStore } from '../store/transfers'
@@ -486,7 +486,7 @@ function FileRow({
   onDragStart?: () => void
   onDragEnd?: () => void
 }) {
-  const openUrl = `${getBeeUrl()}/bzz/${file.reference}/`
+  const openUrl = swarmContentUrl(file.reference)
   const ttlDays = ttlSeconds ? ttlSeconds / 86400 : null
   const urgent = ttlDays !== null && ttlDays <= 7
   // Progress mirrors the module-level in-flight map so a row remounted after
@@ -931,7 +931,7 @@ export function ReclaimableDriveView({
   }
 
   function copyLink(reference: string) {
-    void navigator.clipboard.writeText(`${getBeeUrl()}/bzz/${reference}/`)
+    void navigator.clipboard.writeText(swarmContentUrl(reference))
     setCopiedRef(reference)
     setTimeout(() => setCopiedRef(null), 1500)
   }

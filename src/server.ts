@@ -25,7 +25,7 @@ import {
 import { clearIdentityCache, isIdentityCacheAvailable, readIdentityCache, writeIdentityCache } from './identity-cache'
 import { isBackupAddress, readContactBackup, writeContactBackup } from './contact-backup'
 import { readConfigYaml, readWalletPasswordOrThrow, writeConfigYaml } from './config'
-import { getForeignBee } from './foreign-bee'
+import { getForeignBee, isOwnBee } from './foreign-bee'
 import { checkFundingNow } from './funding-monitor'
 import { runLauncher } from './launcher'
 import { BeeManager } from './lifecycle'
@@ -74,6 +74,7 @@ import { getWalletActivity } from './wallet-activity'
 import { getStatus } from './status'
 import { resetCrashLoop } from './supervisor'
 import { fetchWithTimeout } from './fetch-timeout'
+import { runManualExtend } from './manual-extend'
 import { parseChequebookAmount, parseWithdrawRequest } from './withdraw-request'
 import { isBatchDepth, isCollectionPath, isPlainObject, isPositiveAmount, isSwarmReference } from './input-checks'
 import { writeFeedUpdate } from './feed-update'
@@ -672,6 +673,29 @@ export function runServer() {
       logger.error(error)
       answerFailedPurchase(context, error)
     }
+  })
+
+  // "Extend drive" by hand: more time, and for a normal drive more space
+  // (manual-extend.ts). Body: { batchId, amount (per chunk), depth? }.
+  router.post('/extend-drive', async context => {
+    const answer = await runManualExtend(context.request.body, {
+      beeFetch: async (beePath, init, timeoutMs = 15_000) => {
+        const beePassword = readConfigYaml().password as string | undefined
+
+        return fetchWithTimeout(
+          `http://127.0.0.1:1633${beePath}`,
+          { ...init, headers: beePassword ? { Authorization: `Bearer ${beePassword}` } : {} },
+          timeoutMs,
+        )
+      },
+      isReclaimable: isReclaimableBatch,
+      isOwnBee: async () => isOwnBee(),
+      recordTopup: record => recordPurchase({ kind: 'topup', ...record }),
+      log: message => logger.info(message),
+    })
+
+    context.status = answer.status
+    context.body = answer.body
   })
 
   // ─── Reclaimable drives (#99) ─────────────────────────────────────────────
@@ -1414,10 +1438,11 @@ async function createFeedUpdate(topicHex: string, referenceHex: string, stampId:
 }
 
 /**
- * #139: manual "Extend duration" reaches Bee as PATCH /stamps/topup/{id}/{amount}
- * through the /bee-api proxy (auto-extend calls Bee directly and records its
- * own charge-executed event — no double counting). The batch lookup supplies
- * the depth for the exact cost and the drive's current name.
+ * #139: a top-up sent through the /bee-api proxy by something other than the
+ * dashboard (a script, curl). The dashboard's own "Extend drive" goes through
+ * POST /extend-drive, which records the payment itself; auto-extend calls Bee
+ * directly and records its own charge-executed event — no double counting.
+ * The batch lookup supplies the depth for the exact cost and the drive's name.
  */
 async function observeProxiedTopup(method: string, beePath: string): Promise<void> {
   const match = method === 'PATCH' && /^\/stamps\/topup\/([0-9a-fA-F]{64})\/(\d+)$/.exec(beePath)

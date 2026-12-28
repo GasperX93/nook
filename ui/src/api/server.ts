@@ -195,6 +195,18 @@ export const serverApi = {
   withdraw: async (token: 'bzz' | 'dai', amount: string, to: string) =>
     serverPost<{ success: boolean; txHash: string }>('/withdraw', { token, amount, to }),
 
+  /**
+   * "Extend drive" by hand, done by Nook's server: it pays for the time, puts
+   * the payment on record, then changes the size (`depth`, normal drives
+   * only). `resized`: null = no size change asked; 'failed' / 'pending' = the
+   * payment WENT THROUGH but the size did not (yet) change — `message` says so.
+   */
+  extendDrive: async (batchId: string, amount: string, depth?: number) =>
+    serverPost<{ batchID: string; extended: true; resized: null | 'done' | 'pending' | 'failed'; message?: string }>(
+      '/extend-drive',
+      { batchId, amount, ...(depth !== undefined ? { depth } : {}) },
+    ),
+
   /** All the wallet's xDAI: the server takes the balance less the fee at the moment it sends. */
   withdrawAllDai: async (to: string) =>
     serverPost<{ success: boolean; txHash: string }>('/withdraw', { token: 'dai', max: true, to }),

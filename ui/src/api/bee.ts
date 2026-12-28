@@ -16,6 +16,22 @@ export function getBeeUrl(): string {
   return import.meta.env.VITE_BEE_API_URL ?? 'http://localhost:1633'
 }
 
+/**
+ * Where a LINK to Swarm content points (opened in a new tab, copied, shown).
+ * Always Bee's own origin. In development `getBeeUrl()` is the relative
+ * `/bee-api`, which is right for API calls but wrong for links: the content
+ * would open on the dashboard's own origin (and a copied link would have no
+ * host at all).
+ */
+export function swarmContentBase(beeUrl: string = getBeeUrl()): string {
+  return /^https?:\/\//.test(beeUrl) ? beeUrl.replace(/\/+$/, '') : 'http://localhost:1633'
+}
+
+/** The link that opens a Swarm address in the browser. */
+export function swarmContentUrl(reference: string, beeUrl?: string): string {
+  return `${swarmContentBase(beeUrl)}/bzz/${reference}/`
+}
+
 async function xhrUpload(
   url: string,
   body: XMLHttpRequestBodyInit,
@@ -502,17 +518,9 @@ export const beeApi = {
       body: JSON.stringify({ label }),
     }),
 
-  topupStamp: async (id: string, amount: string) =>
-    beeRequest<{ batchID: string }>(`/stamps/topup/${id}/${amount}`, { method: 'PATCH' }),
-
-  /**
-   * Dilute (expand capacity of) a postage batch by increasing its depth.
-   * For every +1 depth, capacity doubles but remaining time is halved — so a
-   * topup typically follows to restore the desired duration. Free at the
-   * protocol level (no BZZ paid for the dilute itself).
-   */
-  diluteStamp: async (id: string, depth: number) =>
-    beeRequest<{ batchID: string }>(`/stamps/dilute/${id}/${depth}`, { method: 'PATCH' }),
+  // Extending a drive (more time, more space) is NOT here: it goes through
+  // Nook's server (`serverApi.extendDrive`), which records the payment and
+  // refuses a size change on a deletable drive.
 
   /**
    * The batch as the chain has it (Bee's batchstore). Its depth can be larger
