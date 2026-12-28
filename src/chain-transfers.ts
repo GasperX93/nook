@@ -49,6 +49,7 @@ interface RawLog {
   topics?: string[]
   data?: string
   removed?: boolean
+  logIndex?: string
 }
 
 function topicFor(address: string): string {
@@ -125,7 +126,11 @@ export async function readBzzTransfers(
           continue
         }
         // A transfer to oneself shows in both lists: keep it once, as "out".
-        const key = `${log.transactionHash}:${log.topics[1]}:${log.topics[2]}:${log.data}`
+        // By the log's own place in the block when the RPC gives it, so two
+        // equal transfers in one transaction stay two.
+        const key = log.logIndex
+          ? `${log.transactionHash}:${log.logIndex}`
+          : `${log.transactionHash}:${log.topics[1]}:${log.topics[2]}:${log.data}`
 
         if (found.has(key)) continue
         found.set(key, {

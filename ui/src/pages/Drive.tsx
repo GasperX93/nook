@@ -3105,7 +3105,7 @@ function SharedDriveCard({
         </p>
       )}
 
-      {expanded && drive.files && (
+      {expanded && drive.files && drive.files.length > 0 && (
         <div className="border-t py-2 px-6" style={{ borderColor: 'rgb(var(--border))' }}>
           {drive.files.map((file, row) => {
             const dl = sharedDownloads.find(t => t.id === sharedDownloadId(drive.id, file.reference, row))

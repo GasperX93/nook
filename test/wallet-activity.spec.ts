@@ -135,6 +135,23 @@ describe('wallet activity without the block explorer', () => {
     expect(activity.rows[0].at).toBe((1_700_000_000 + LATEST - 10) * 1000)
   })
 
+  it('two equal transfers in one transaction stay two rows', async () => {
+    const twice = { from: '0x' + ME, to: PEER, value: BigInt('10000000000000000'), block: LATEST - 10, hash: OUT }
+    const base = chain([twice])
+    const rpc: RpcCall = async (method, params) => {
+      const result = await base(method, params)
+
+      if (method !== 'eth_getLogs') return result
+      const logs = result as object[]
+
+      return [...logs.map(l => ({ ...l, logIndex: '0x1' })), ...logs.map(l => ({ ...l, logIndex: '0x2' }))]
+    }
+
+    const activity = await getWalletActivity(explorer({ fail: true }), undefined, { rpc })
+
+    expect(activity.rows).toHaveLength(2)
+  })
+
   it('labels a chain row from Nook’s own records', async () => {
     jest.spyOn(Date, 'now').mockReturnValue((1_700_000_000 + LATEST - 10) * 1000)
     pushNotification({

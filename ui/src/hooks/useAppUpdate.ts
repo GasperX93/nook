@@ -26,7 +26,7 @@ export function useAppUpdate() {
   const queryClient = useQueryClient()
   const [clicked, setClicked] = useState(false)
   const [notBack, setNotBack] = useState(false)
-  const { data: info } = useQuery({
+  const { data: info, isError: unreachable } = useQuery({
     queryKey: ['server', 'update'],
     queryFn: serverApi.getUpdateInfo,
     // A local call: every minute, so the button turns into Update soon after
@@ -63,9 +63,15 @@ export function useAppUpdate() {
     return () => clearInterval(timer)
   }, [busy, current])
 
+  // The clock for "hasn't come back" starts when Nook is due to restart, not
+  // while the update is still downloading: on a slow connection that takes
+  // longer than the limit, with Nook open the whole time.
+  // (Nook no longer answering counts as restarting whatever it last said.)
+  const restarting = busy && (info?.updater !== 'downloading' || unreachable)
+
   // Restarting for too long: say so, with what to do.
   useEffect(() => {
-    if (!busy) {
+    if (!restarting) {
       setNotBack(false)
 
       return
@@ -73,7 +79,7 @@ export function useAppUpdate() {
     const timer = setTimeout(() => setNotBack(true), UPDATE_RESTART_LIMIT_MS)
 
     return () => clearTimeout(timer)
-  }, [busy])
+  }, [restarting])
 
   async function update() {
     setClicked(true)
@@ -85,5 +91,5 @@ export function useAppUpdate() {
     await queryClient.invalidateQueries({ queryKey: ['server', 'update'] })
   }
 
-  return { info, available, canInstall, stuck, reopen, busy, notBack: busy && notBack, update }
+  return { info, available, canInstall, stuck, reopen, busy, notBack: restarting && notBack, update }
 }
