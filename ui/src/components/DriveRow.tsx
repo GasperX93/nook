@@ -213,7 +213,7 @@ export default function DriveRow({
       onClick={onOpen}
     >
       {/* Name and marks */}
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-2 min-w-0 overflow-hidden">
         {renaming ? (
           <InlineRename
             initial={view.hasName ? view.name : ''}
@@ -357,8 +357,9 @@ export function SortButton<K extends string>({
   return (
     <button
       onClick={() => onPick(column)}
-      className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap transition-colors hover:text-[rgb(var(--fg))] ${className ?? ''}`}
-      style={{ color: active ? 'rgb(var(--fg))' : 'rgb(var(--fg-muted))' }}
+      className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap transition-colors hover:text-[rgb(var(--fg))] ${
+        active ? 'text-[rgb(var(--fg))]' : 'text-[rgb(var(--fg-muted))]'
+      } ${className ?? ''}`}
       aria-label={`Sort by ${label}${active ? (choice.dir === 'asc' ? ', ascending' : ', descending') : ''}`}
       title={active ? 'Click to reverse the order' : `Sort by ${label.toLowerCase()}`}
     >
@@ -375,17 +376,21 @@ export function DriveListHeader({
   choice: SortChoice<DriveSortKey>
   onPick: (column: DriveSortKey) => void
 }) {
-  const cell = (label: string, column: DriveSortKey, className?: string) => (
-    <SortButton label={label} column={column} choice={choice} onPick={onPick} className={className} />
+  // The button sits in a span: the span takes the column's show/hide class,
+  // so the button itself stays one line (label and arrow side by side).
+  const cell = (label: string, column: DriveSortKey, className = '') => (
+    <span className={`min-w-0 ${className}`}>
+      <SortButton label={label} column={column} choice={choice} onPick={onPick} />
+    </span>
   )
 
   return (
     <div className={`${DRIVE_GRID} px-4 h-8 border-b`} style={{ borderColor: 'rgb(var(--border))' }}>
-      {cell('Name', 'name', 'justify-self-start')}
-      {cell('Size', 'size', `${SPACE_CELL} justify-self-start`)}
-      {cell('Items', 'items', `${ITEMS_CELL} justify-self-start`)}
-      {cell('Last upload', 'lastUpload', `${LAST_CELL} justify-self-start`)}
-      {cell('Expires in', 'expires', 'justify-self-start')}
+      {cell('Name', 'name')}
+      {cell('Size', 'size', SPACE_CELL)}
+      {cell('Items', 'items', ITEMS_CELL)}
+      {cell('Last upload', 'lastUpload', LAST_CELL)}
+      {cell('Expires in', 'expires')}
       <span />
     </div>
   )

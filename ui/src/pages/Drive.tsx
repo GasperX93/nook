@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -14,7 +13,6 @@ import {
   Globe,
   HardDrive,
   Lock,
-  MoreVertical,
   PanelLeft,
   Pencil,
   Plus,
@@ -100,7 +98,6 @@ import DriveRow, {
   fileActionsWidth,
   FileListHeader,
   InlineRename,
-  SortButton,
   type AutoExtendMark,
   type DaysMark,
   type DriveRowView,
@@ -122,7 +119,6 @@ import {
   saveSort,
   sortDrives,
   sortFiles,
-  uploadDayLabel,
   type DriveSortKey,
   type DriveSortRow,
   type FileSortKey,
@@ -1745,7 +1741,11 @@ function DriveHeaderStatus({
       )}
       {autoExtend && <AutoExtendPill mark={autoExtend} onClick={onExtend} />}
       {days && <DaysPill mark={days} onClick={onExtend} />}
-      <span className="text-xs whitespace-nowrap hidden sm:inline" style={{ color: usage.textColor }} title={usage.title}>
+      <span
+        className="text-xs whitespace-nowrap hidden sm:inline"
+        style={{ color: usage.textColor }}
+        title={usage.title}
+      >
         {usage.text}
       </span>
     </>
@@ -3598,6 +3598,8 @@ export default function Drive() {
           autoExtend={autoExtendOf(activeReclaimable.batchId)}
           onExtend={() => setShowExtendModal(activeReclaimable.batchId)}
           onRename={name => renameDrive(activeReclaimable.batchId, name)}
+          fileSort={fileSort}
+          onPickFileSort={pickFileSort}
           onBack={() => setActiveDriveId(null)}
         />
         {/* Bell deep link opens the drive with the Extend modal on top (#138) */}
@@ -3711,17 +3713,18 @@ export default function Drive() {
   const namedDrive = activeDriveId ? driveLabel(activeDriveId, activeDrive?.label) : undefined
   const driveName = namedDrive || (activeDriveId ? `${activeDriveId.slice(0, 8)}…` : 'Drive')
   // The three-dot menu of this drive — the same actions as on the drive list.
-  const driveMenu = activeDriveId ? (
-    <DriveActionsMenu
-      onExtend={() => setShowExtendModal(activeDriveId)}
-      onAutoExtend={() => setShowExtendModal(activeDriveId)}
-      onShare={driveMetadata.isEncrypted(activeDriveId) ? () => setShowShareModal(activeDriveId) : undefined}
-      onRename={() => {
-        setOpenFolderId(null)
-        setRenamingDrive(true)
-      }}
-    />
-  ) : null
+  const driveMenu =
+    activeDriveId && activeDrive ? (
+      <DriveActionsMenu
+        onExtend={() => setShowExtendModal(activeDriveId)}
+        onAutoExtend={() => setShowExtendModal(activeDriveId)}
+        onShare={driveMetadata.isEncrypted(activeDriveId) ? () => setShowShareModal(activeDriveId) : undefined}
+        onRename={() => {
+          setOpenFolderId(null)
+          setRenamingDrive(true)
+        }}
+      />
+    ) : null
 
   // Folders and records scoped to the active drive + current folder view
   const driveFolders = folders.filter(f => f.driveId === activeDriveId)
@@ -3731,10 +3734,15 @@ export default function Drive() {
     : driveFolders.filter(f => !f.parentFolderId)
   // Files in the chosen order; folders stay on top, uploads still running above the files.
   const visibleRecords = sortFiles(
-    (openFolderId
-      ? driveRecords.filter(r => r.folderId === openFolderId)
-      : driveRecords.filter(r => !r.folderId)
-    ).map(record => ({ record, id: record.id, name: record.name, sizeBytes: record.size ?? 0, uploaded: record.uploadedAt ?? null })),
+    (openFolderId ? driveRecords.filter(r => r.folderId === openFolderId) : driveRecords.filter(r => !r.folderId)).map(
+      record => ({
+        record,
+        id: record.id,
+        name: record.name,
+        sizeBytes: record.size ?? 0,
+        uploaded: record.uploadedAt ?? null,
+      }),
+    ),
     fileSort,
   ).map(row => row.record)
   // Newest upload still running for this drive: a new upload, its network

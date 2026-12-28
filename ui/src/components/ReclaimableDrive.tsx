@@ -8,8 +8,6 @@ import {
   FolderOpen,
   FolderPlus,
   Lock,
-  MoreVertical,
-  Pencil,
   Recycle,
   RefreshCw,
   Trash2,
@@ -39,19 +37,7 @@ import DriveRow, {
   type DriveRowView,
 } from './DriveRow'
 import DriveActionsMenu from './DriveActionsMenu'
-import {
-  DEFAULT_FILE_SORT,
-  FILE_FIRST_DIR,
-  FILE_SORT_KEYS,
-  FILE_SORT_STORAGE,
-  lastUploadOf,
-  loadSort,
-  nextSort,
-  saveSort,
-  sortFiles,
-  type FileSortKey,
-  type SortChoice,
-} from '../lib/list-sort'
+import { lastUploadOf, sortFiles, type FileSortKey, type SortChoice } from '../lib/list-sort'
 import FolderCard from './FolderCard'
 import PropagationVisual from './PropagationVisual'
 
@@ -560,6 +546,8 @@ export function ReclaimableDriveView({
   autoExtend,
   onExtend,
   onRename,
+  fileSort,
+  onPickFileSort,
   onBack,
 }: {
   drive: ReclaimableDrive
@@ -570,20 +558,13 @@ export function ReclaimableDriveView({
   /** Open the Extend window (time, space, automatic extension). */
   onExtend: () => void
   onRename: (name: string) => void
+  /** The order of the file list — one choice for every drive, kept by the page. */
+  fileSort: SortChoice<FileSortKey>
+  onPickFileSort: (key: FileSortKey) => void
   onBack: () => void
 }) {
   const status = useReclaimableStatus(drive, stamp)
   const [renaming, setRenaming] = useState(false)
-  const [fileSort, setFileSort] = useState<SortChoice<FileSortKey>>(() =>
-    loadSort(localStorage, FILE_SORT_STORAGE, FILE_SORT_KEYS, DEFAULT_FILE_SORT),
-  )
-
-  function pickFileSort(key: FileSortKey) {
-    const next = nextSort(fileSort, key, FILE_FIRST_DIR)
-
-    setFileSort(next)
-    saveSort(localStorage, FILE_SORT_STORAGE, next)
-  }
 
   const queryClient = useQueryClient()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -1144,26 +1125,28 @@ export function ReclaimableDriveView({
             : 'No files yet. Files you delete from this drive free their space for new uploads.'}
         </p>
       ) : (
-        <div className="divide-y" style={{ borderColor: 'rgb(var(--border))' }}>
-          <FileListHeader choice={fileSort} onPick={pickFileSort} actionsWidth={fileActionsWidth(drive.encrypted)} />
-          {visibleFiles.map(file => (
-            <FileRow
-              key={file.reference}
-              file={file}
-              encrypted={drive.encrypted}
-              uploadedAt={file.uploadDate ?? null}
-              copied={copiedRef === file.reference}
-              deleting={deletingRef === file.reference}
-              onCopy={() => copyLink(file.reference)}
-              onDelete={() => setConfirmDelete(file)}
-              onDragStart={() => setDraggingRef(file.reference)}
-              onDragEnd={() => {
-                setDraggingRef(null)
-                setDragOverTarget(null)
-              }}
-            />
-          ))}
-        </div>
+        <>
+          <FileListHeader choice={fileSort} onPick={onPickFileSort} actionsWidth={fileActionsWidth(drive.encrypted)} />
+          <div className="divide-y" style={{ borderColor: 'rgb(var(--border))' }}>
+            {visibleFiles.map(file => (
+              <FileRow
+                key={file.reference}
+                file={file}
+                encrypted={drive.encrypted}
+                uploadedAt={file.uploadDate ?? null}
+                copied={copiedRef === file.reference}
+                deleting={deletingRef === file.reference}
+                onCopy={() => copyLink(file.reference)}
+                onDelete={() => setConfirmDelete(file)}
+                onDragStart={() => setDraggingRef(file.reference)}
+                onDragEnd={() => {
+                  setDraggingRef(null)
+                  setDragOverTarget(null)
+                }}
+              />
+            ))}
+          </div>
+        </>
       )}
 
       {confirmDelete && (
