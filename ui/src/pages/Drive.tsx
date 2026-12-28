@@ -63,7 +63,7 @@ import PropagationVisual from '../components/PropagationVisual'
 import { useDerivedKey } from '../hooks/useDerivedKey'
 import { useDriveMetadata } from '../hooks/useDriveMetadata'
 import { useSharedDrives } from '../hooks/useSharedDrives'
-import { classicDriveStamps, reclaimableIdSet } from '../lib/system-stamp'
+import { classicDriveStamps, findReclaimableDrive, reclaimableIdSet } from '../lib/system-stamp'
 import { useUploadHistory, type DriveFolder, type UploadRecord } from '../hooks/useUploadHistory'
 import { republishDrive } from '../lib/republish'
 import {
@@ -3756,7 +3756,9 @@ export default function Drive() {
   // Files live in the server ledger (not upload history); delete really frees
   // capacity, so this drive type gets its own detail view.
 
-  const activeReclaimable = reclaimableDrives.find(d => d.batchId === activeDriveId)
+  // Expired drives included: an expired deletable drive opens this view too
+  // (read-only, with its lost files listed) — not the normal drive view.
+  const activeReclaimable = findReclaimableDrive(reclaimableData, activeDriveId)
 
   if (activeReclaimable) {
     return (
