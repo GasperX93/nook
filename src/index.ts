@@ -83,6 +83,9 @@ function errorHandler(e: Error | string) {
   }
 
   logger.error(e)
+
+  // Nook has no Dock icon: without this the dialog can open behind other windows.
+  if (process.platform === 'darwin') app.focus({ steal: true })
   dialog.showErrorBox('There was an error in Nook', e)
 }
 
