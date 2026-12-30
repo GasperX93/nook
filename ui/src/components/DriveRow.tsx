@@ -7,7 +7,7 @@
  * The pills (automatic extension, days left) are exported too: the view
  * inside a drive shows the same ones in its header.
  */
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Clock, Globe, Lock, Pencil, Recycle, RefreshCw } from 'lucide-react'
 
 import DriveActionsMenu from './DriveActionsMenu'
@@ -173,7 +173,8 @@ export function DriveList({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState<number | null>(null)
 
-  useEffect(() => {
+  // Before paint: a narrow list never shows a frame with columns it has no room for.
+  useLayoutEffect(() => {
     const el = ref.current
 
     if (!el) return

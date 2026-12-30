@@ -38,7 +38,8 @@ export function driveColumns(width: number | null): DriveColumns {
   if (items) parts.push('5rem')
 
   if (lastUpload) parts.push('7.5rem')
-  parts.push('5.5rem', '1.75rem')
+  // 6rem: room for the "Extending…" pill.
+  parts.push('6rem', '1.75rem')
 
   return { space, items, lastUpload, compactMarks: w < SPACE_BAR_FROM, template: parts.join(' ') }
 }

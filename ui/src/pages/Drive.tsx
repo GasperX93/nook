@@ -1459,7 +1459,7 @@ function RecordRow({
       </div>
 
       {/* Name + feed badge */}
-      <div className="flex items-center gap-2 flex-1 min-w-[7rem]">
+      <div className="flex items-center gap-2 flex-1 min-w-[7rem] overflow-hidden">
         {(record.type === 'folder' || record.type === 'website') && !isEnc ? (
           <a
             href={swarmContentUrl(linkHash)}
@@ -1476,7 +1476,7 @@ function RecordRow({
         {record.hasFeed && (
           <button
             onClick={() => onUpdate(record.id)}
-            className="shrink-0 flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium transition-opacity hover:opacity-80"
+            className="shrink-[1000] min-w-0 overflow-hidden whitespace-nowrap flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium transition-opacity hover:opacity-80"
             style={{ backgroundColor: 'rgba(247,104,8,0.12)', color: 'rgb(var(--accent))' }}
           >
             <RefreshCw size={9} />
@@ -1489,7 +1489,7 @@ function RecordRow({
             target="_blank"
             rel="noreferrer"
             title={`${record.ensDomain}.limo`}
-            className="shrink-0 flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium transition-opacity hover:opacity-80"
+            className="shrink-[1000] min-w-0 overflow-hidden whitespace-nowrap flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium transition-opacity hover:opacity-80"
             style={{ backgroundColor: 'rgba(74,222,128,0.12)', color: '#4ade80' }}
           >
             {record.ensDomain}
@@ -1536,14 +1536,14 @@ function RecordRow({
           title={downloadErrors[record.id]}
         >
           <span
-            className="text-[10px] uppercase tracking-widest font-semibold whitespace-nowrap"
+            className="text-[10px] uppercase tracking-widest font-semibold truncate min-w-0"
             style={{ color: '#ef4444' }}
           >
             Download failed
           </span>
           <button
             onClick={() => onDownload(record.id, record.hash, record.name)}
-            className="text-[10px] uppercase tracking-widest font-semibold underline whitespace-nowrap"
+            className="text-[10px] uppercase tracking-widest font-semibold underline whitespace-nowrap shrink-0"
             style={{ color: 'rgb(var(--fg))' }}
           >
             Retry
