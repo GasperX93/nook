@@ -11,8 +11,10 @@ import {
   saveSort,
   sortDrives,
   sortFiles,
+  sortShared,
   uploadDayLabel,
   type DriveSortRow,
+  type SharedSortRow,
 } from './list-sort'
 
 function drive(id: string, over: Partial<DriveSortRow> = {}): DriveSortRow {
@@ -171,5 +173,42 @@ describe('uploadDayLabel', () => {
 
   it('no date', () => {
     expect(uploadDayLabel(null, now)).toBe('—')
+  })
+})
+
+function shared(id: string, over: Partial<SharedSortRow> = {}): SharedSortRow {
+  return { id, name: id, sizeBytes: 100, items: 1, from: 'x', added: 1000, ...over }
+}
+
+describe('sortShared', () => {
+  it('by added, newest first; a drive without a date goes last both ways', () => {
+    const rows = [shared('a', { added: 1 }), shared('b', { added: null }), shared('c', { added: 3 })]
+
+    expect(ids(sortShared(rows, { key: 'added', dir: 'desc' }))).toEqual(['c', 'a', 'b'])
+    expect(ids(sortShared(rows, { key: 'added', dir: 'asc' }))).toEqual(['a', 'c', 'b'])
+  })
+
+  it('by who shared it, ignoring case, equal senders by name', () => {
+    const rows = [shared('b', { from: 'martin' }), shared('a', { from: 'Martin' }), shared('c', { from: 'Ana' })]
+
+    expect(ids(sortShared(rows, { key: 'from', dir: 'asc' }))).toEqual(['c', 'a', 'b'])
+  })
+
+  it('by size and by items; an unknown file list goes last', () => {
+    const rows = [
+      shared('a', { sizeBytes: 5, items: 9 }),
+      shared('b', { sizeBytes: null, items: null }),
+      shared('c', { sizeBytes: 50, items: 2 }),
+    ]
+
+    expect(ids(sortShared(rows, { key: 'size', dir: 'desc' }))).toEqual(['c', 'a', 'b'])
+    expect(ids(sortShared(rows, { key: 'items', dir: 'desc' }))).toEqual(['a', 'c', 'b'])
+  })
+
+  it('by name, and does not change the list it was given', () => {
+    const rows = [shared('b'), shared('a')]
+
+    expect(ids(sortShared(rows, { key: 'name', dir: 'asc' }))).toEqual(['a', 'b'])
+    expect(ids(rows)).toEqual(['b', 'a'])
   })
 })

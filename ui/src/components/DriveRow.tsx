@@ -11,8 +11,14 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type Reac
 import { ArrowDown, ArrowUp, Clock, Globe, Lock, Pencil, Recycle, RefreshCw } from 'lucide-react'
 
 import DriveActionsMenu from './DriveActionsMenu'
-import { driveColumns, type DriveColumns } from '../lib/drive-columns'
-import { uploadDayLabel, type DriveSortKey, type FileSortKey, type SortChoice } from '../lib/list-sort'
+import { driveColumns, sharedColumns, type DriveColumns } from '../lib/drive-columns'
+import {
+  uploadDayLabel,
+  type DriveSortKey,
+  type FileSortKey,
+  type SharedSortKey,
+  type SortChoice,
+} from '../lib/list-sort'
 
 // ── Marks ────────────────────────────────────────────────────────────────────
 
@@ -165,8 +171,14 @@ export function InlineRename({
  * header and every row read the same answer, so they always line up.
  */
 const ColumnsContext = createContext<DriveColumns>(driveColumns(null))
+const WidthContext = createContext<number | null>(null)
 
-const ROW_GRID = 'grid items-center gap-x-4 px-4'
+/** The measured width of the list this row sits in; null before the first measure or outside a list. */
+export function useListWidth(): number | null {
+  return useContext(WidthContext)
+}
+
+export const ROW_GRID = 'grid items-center gap-x-4 px-4'
 
 /** The drive list's frame: measures its own width and tells the header and rows which columns fit. */
 export function DriveList({ children }: { children: ReactNode }) {
@@ -192,7 +204,9 @@ export function DriveList({ children }: { children: ReactNode }) {
 
   return (
     <div ref={ref} className="border-t min-w-0" style={{ borderColor: 'rgb(var(--border))' }}>
-      <ColumnsContext.Provider value={driveColumns(width)}>{children}</ColumnsContext.Provider>
+      <WidthContext.Provider value={width}>
+        <ColumnsContext.Provider value={driveColumns(width)}>{children}</ColumnsContext.Provider>
+      </WidthContext.Provider>
     </div>
   )
 }
@@ -446,6 +460,36 @@ export function DriveListHeader({
       {columns.items && cell('Items', 'items')}
       {columns.lastUpload && cell('Last upload', 'lastUpload')}
       {cell('Expires in', 'expires')}
+      <span />
+    </div>
+  )
+}
+
+/** Column names over "Shared with me". */
+export function SharedListHeader({
+  choice,
+  onPick,
+}: {
+  choice: SortChoice<SharedSortKey>
+  onPick: (column: SharedSortKey) => void
+}) {
+  const columns = sharedColumns(useListWidth())
+  const cell = (label: string, column: SharedSortKey) => (
+    <span className="min-w-0 flex items-center">
+      <SortButton label={label} column={column} choice={choice} onPick={onPick} />
+    </span>
+  )
+
+  return (
+    <div
+      className={`${ROW_GRID} h-8 border-b`}
+      style={{ borderColor: 'rgb(var(--border))', gridTemplateColumns: columns.template }}
+    >
+      {cell('Name', 'name')}
+      {columns.size && cell('Size', 'size')}
+      {columns.items && cell('Items', 'items')}
+      {columns.from && cell('From', 'from')}
+      {columns.added && cell('Added', 'added')}
       <span />
     </div>
   )

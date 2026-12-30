@@ -95,6 +95,10 @@ import DriveRow, {
   autoExtendMark,
   DaysPill,
   DriveList,
+  ROW_GRID,
+  SharedListHeader,
+  SortButton,
+  useListWidth,
   DriveListHeader,
   fileActionsWidth,
   FileListHeader,
@@ -111,9 +115,19 @@ import {
   DRIVE_FIRST_DIR,
   DRIVE_SORT_KEYS,
   DRIVE_SORT_STORAGE,
+  DEFAULT_SHARED_FILE_SORT,
+  DEFAULT_SHARED_SORT,
   FILE_FIRST_DIR,
   FILE_SORT_KEYS,
   FILE_SORT_STORAGE,
+  SHARED_FILE_SORT_KEYS,
+  SHARED_FILE_SORT_STORAGE,
+  SHARED_FIRST_DIR,
+  SHARED_SORT_KEYS,
+  SHARED_SORT_STORAGE,
+  sortShared,
+  uploadDayLabel,
+  type SharedSortKey,
   lastUploadOf,
   loadSort,
   nextSort,
@@ -125,6 +139,7 @@ import {
   type FileSortKey,
   type SortChoice,
 } from '../lib/list-sort'
+import { sharedColumns } from '../lib/drive-columns'
 import { sendDriveOps, toPatch, useDriveDataStore } from '../store/drive-data'
 import { formatBytes } from '../lib/format-bytes'
 import { isDriveFullError, withUploadRetries } from '../lib/upload-retry'
@@ -2520,14 +2535,49 @@ function sharedDownloadId(driveId: string, ref: string, row: number): string {
   return `dl:shared:${driveId}:${ref}:${row}`
 }
 
+/** Who shared a drive, as shown: the name the user gave, a contact label for the publisher key, or the short key. */
+function sharedFromLabel(drive: import('../hooks/useSharedDrives').SharedDrive): { label?: string; text: string } {
+  let label = drive.fromLabel
+
+  if (!label) {
+    try {
+      const labels: Record<string, string> = JSON.parse(localStorage.getItem('nook-grantee-labels') ?? '{}')
+      const pubClean = drive.actPublisher.toLowerCase().replace('0x', '')
+
+      // D10: exact match only — an empty key or a hex substring must never label a publisher.
+      for (const [key, value] of Object.entries(labels)) {
+        const keyClean = key.toLowerCase().replace('0x', '')
+
+        if (keyClean.length > 0 && keyClean === pubClean) {
+          label = value
+          break
+        }
+      }
+    } catch {
+      // unreadable labels — the short key
+    }
+  }
+
+  return { label, text: label ?? `${drive.actPublisher.slice(0, 8)}…` }
+}
+
+function sharedDriveSize(drive: import('../hooks/useSharedDrives').SharedDrive): number | null {
+  return drive.files ? drive.files.reduce((sum, f) => sum + (f.size || 0), 0) : null
+}
+
 function SharedDriveCard({
   drive,
   onRemove,
   onRefresh,
+  fileSort,
+  onPickFileSort,
 }: {
   drive: import('../hooks/useSharedDrives').SharedDrive
   onRemove: () => void
   onRefresh?: () => void
+  /** Order of the files of an opened drive (one choice for all shared drives). */
+  fileSort: SortChoice<FileSortKey>
+  onPickFileSort: (column: FileSortKey) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [editingName, setEditingName] = useState(false)
@@ -2617,31 +2667,21 @@ function SharedDriveCard({
     }
   }
 
-  // Look up label for the publisher key from grantee labels
-  const granteeLabels: Record<string, string> = (() => {
-    try {
-      return JSON.parse(localStorage.getItem('nook-grantee-labels') ?? '{}')
-    } catch {
-      return {}
-    }
-  })()
-
-  function findPublisherLabel(): string | undefined {
-    const pubClean = drive.actPublisher.toLowerCase().replace('0x', '')
-
-    for (const [key, label] of Object.entries(granteeLabels)) {
-      const keyClean = key.toLowerCase().replace('0x', '')
-
-      // D10: exact match only. The previous bidirectional `includes()` meant an
-      // empty-string key matched every publisher, and any key that was a hex
-      // substring of the publisher (or vice-versa) produced a false label.
-      if (keyClean.length > 0 && keyClean === pubClean) return label
-    }
-
-    return undefined
-  }
-
-  const publisherLabel = drive.fromLabel ?? findPublisherLabel()
+  const { label: publisherLabel, text: fromText } = sharedFromLabel(drive)
+  const columns = sharedColumns(useListWidth())
+  const totalSize = sharedDriveSize(drive)
+  // Sorted for show; `row` stays the file's place in the drive (downloads are keyed by it).
+  const sortedFiles = sortFiles(
+    (drive.files ?? []).map((file, row) => ({
+      file,
+      row,
+      id: `${file.reference}:${row}`,
+      name: file.name,
+      sizeBytes: file.size,
+      uploaded: null,
+    })),
+    fileSort,
+  )
 
   function saveToLocalStorage(partial: Record<string, string>) {
     const drives: import('../hooks/useSharedDrives').SharedDrive[] = JSON.parse(
@@ -2686,137 +2726,167 @@ function SharedDriveCard({
   return (
     <div className="border-b" style={{ borderColor: 'rgb(var(--border))' }}>
       <div
-        className="flex items-center gap-3 px-4 py-3 hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer"
+        className={`${ROW_GRID} h-[46px] hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer`}
+        style={{ gridTemplateColumns: columns.template }}
         onClick={() => drive.files?.length && setExpanded(v => !v)}
       >
-        {drive.files?.length ? (
-          <span style={{ color: 'rgb(var(--fg-muted))' }}>
-            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          </span>
-        ) : (
-          <span className="w-[13px]" />
-        )}
-        <Users size={14} className="shrink-0" style={{ color: 'rgb(var(--accent))' }} />
+        {/* Name and marks */}
+        <div className="flex items-center gap-3 min-w-0">
+          {drive.files?.length ? (
+            <span style={{ color: 'rgb(var(--fg-muted))' }}>
+              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </span>
+          ) : (
+            <span className="w-[13px]" />
+          )}
+          <Users size={14} className="shrink-0" style={{ color: 'rgb(var(--accent))' }} />
 
-        {/* Drive name — editable */}
-        {editingName ? (
-          <input
-            autoFocus
-            value={nameInput}
-            onChange={e => setNameInput(e.target.value)}
-            onBlur={() => {
-              if (nameInput.trim()) saveToLocalStorage({ name: nameInput.trim() })
-              setEditingName(false)
-            }}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && nameInput.trim()) {
-                saveToLocalStorage({ name: nameInput.trim() })
+          {/* Drive name — editable */}
+          {editingName ? (
+            <input
+              autoFocus
+              value={nameInput}
+              onChange={e => setNameInput(e.target.value)}
+              onBlur={() => {
+                if (nameInput.trim()) saveToLocalStorage({ name: nameInput.trim() })
                 setEditingName(false)
-              }
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && nameInput.trim()) {
+                  saveToLocalStorage({ name: nameInput.trim() })
+                  setEditingName(false)
+                }
 
-              if (e.key === 'Escape') setEditingName(false)
-            }}
-            onClick={e => e.stopPropagation()}
-            className="text-sm font-medium bg-transparent border-b outline-none flex-1 min-w-0"
-            style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
-          />
-        ) : (
-          <span className="text-sm font-medium truncate flex-1 group/name flex items-center gap-1 min-w-0">
-            <span className="truncate">{drive.name}</span>
-            {drive.revokedAt && (
-              <span
-                className="ml-1 text-[10px] font-sans font-medium px-1.5 py-0.5 rounded whitespace-nowrap"
-                title="The owner removed your access. Files you could already open may still open (they were shared before the change). If you're re-invited, press refresh."
-                style={{ backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }}
+                if (e.key === 'Escape') setEditingName(false)
+              }}
+              onClick={e => e.stopPropagation()}
+              className="text-sm font-medium bg-transparent border-b outline-none flex-1 min-w-0"
+              style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
+            />
+          ) : (
+            <span className="text-sm font-medium truncate flex-1 group/name flex items-center gap-1 min-w-0">
+              <span className="truncate">{drive.name}</span>
+              {drive.revokedAt && (
+                <span
+                  className="ml-1 text-[10px] font-sans font-medium px-1.5 py-0.5 rounded whitespace-nowrap"
+                  title="The owner removed your access. Files you could already open may still open (they were shared before the change). If you're re-invited, press refresh."
+                  style={{ backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }}
+                >
+                  access removed
+                </span>
+              )}
+              <button
+                onClick={e => {
+                  e.stopPropagation()
+                  setNameInput(drive.name)
+                  setEditingName(true)
+                }}
+                className="opacity-0 group-hover/name:opacity-100 transition-opacity shrink-0"
+                style={{ color: 'rgb(var(--fg-muted))' }}
               >
-                access removed
+                <Pencil size={10} />
+              </button>
+            </span>
+          )}
+        </div>
+
+        {columns.size && (
+          <span className="text-xs truncate tabular-nums" style={{ color: 'rgb(var(--fg-muted))' }}>
+            {totalSize === null ? '—' : formatBytes(totalSize)}
+          </span>
+        )}
+        {columns.items && (
+          <span className="text-xs truncate" style={{ color: 'rgb(var(--fg-muted))' }}>
+            {drive.files ? `${drive.files.length} file${drive.files.length !== 1 ? 's' : ''}` : '—'}
+          </span>
+        )}
+
+        {/* From — editable */}
+        {columns.from && (
+          <div className="flex items-center min-w-0">
+            {editingFrom ? (
+              <input
+                autoFocus
+                value={fromInput}
+                onChange={e => setFromInput(e.target.value)}
+                onBlur={() => {
+                  if (fromInput.trim()) saveToLocalStorage({ fromLabel: fromInput.trim() })
+                  setEditingFrom(false)
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && fromInput.trim()) {
+                    saveToLocalStorage({ fromLabel: fromInput.trim() })
+                    setEditingFrom(false)
+                  }
+
+                  if (e.key === 'Escape') setEditingFrom(false)
+                }}
+                onClick={e => e.stopPropagation()}
+                className="text-xs bg-transparent border-b outline-none w-24"
+                style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
+                placeholder="Name"
+              />
+            ) : (
+              <span
+                className="text-xs min-w-0 group/from flex items-center gap-1"
+                style={{ color: 'rgb(var(--fg-muted))' }}
+                title={publisherLabel ? undefined : drive.actPublisher}
+              >
+                <span className="truncate">{fromText}</span>
+                <button
+                  onClick={e => {
+                    e.stopPropagation()
+                    setFromInput(publisherLabel ?? '')
+                    setEditingFrom(true)
+                  }}
+                  className="opacity-0 group-hover/from:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
+                  aria-label="Name who shared this drive"
+                  style={{ color: 'rgb(var(--fg-muted))' }}
+                >
+                  <Pencil size={9} />
+                </button>
               </span>
             )}
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                setNameInput(drive.name)
-                setEditingName(true)
-              }}
-              className="opacity-0 group-hover/name:opacity-100 transition-opacity shrink-0"
-              style={{ color: 'rgb(var(--fg-muted))' }}
-            >
-              <Pencil size={10} />
-            </button>
-          </span>
+          </div>
         )}
 
-        <span className="text-xs shrink-0" style={{ color: 'rgb(var(--fg-muted))' }}>
-          {drive.files?.length ? `${drive.files.length} file${drive.files.length !== 1 ? 's' : ''}` : ''}
-        </span>
-
-        {/* From label — editable */}
-        {editingFrom ? (
-          <input
-            autoFocus
-            value={fromInput}
-            onChange={e => setFromInput(e.target.value)}
-            onBlur={() => {
-              if (fromInput.trim()) saveToLocalStorage({ fromLabel: fromInput.trim() })
-              setEditingFrom(false)
-            }}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && fromInput.trim()) {
-                saveToLocalStorage({ fromLabel: fromInput.trim() })
-                setEditingFrom(false)
-              }
-
-              if (e.key === 'Escape') setEditingFrom(false)
-            }}
-            onClick={e => e.stopPropagation()}
-            className="text-xs bg-transparent border-b outline-none w-24"
-            style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
-            placeholder="Name"
-          />
-        ) : (
+        {columns.added && (
           <span
-            className="text-xs shrink-0 group/from flex items-center gap-1"
+            className="text-xs truncate"
             style={{ color: 'rgb(var(--fg-muted))' }}
+            title={drive.addedAt ? new Date(drive.addedAt).toLocaleString() : undefined}
           >
-            from {publisherLabel ?? `${drive.actPublisher.slice(0, 8)}…`}
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                setFromInput(publisherLabel ?? '')
-                setEditingFrom(true)
-              }}
-              className="opacity-0 group-hover/from:opacity-100 transition-opacity"
-              style={{ color: 'rgb(var(--fg-muted))' }}
-            >
-              <Pencil size={9} />
-            </button>
+            {uploadDayLabel(drive.addedAt || null)}
           </span>
         )}
-        {drive.feedTopic && (
+
+        <div className="flex items-center justify-end gap-1">
+          {drive.feedTopic && (
+            <button
+              onClick={async e => {
+                e.stopPropagation()
+                await handleRefresh()
+              }}
+              disabled={refreshing}
+              className="shrink-0 w-6 h-6 flex items-center justify-center rounded transition-colors disabled:opacity-40"
+              style={{ color: 'rgb(var(--accent))' }}
+              title="Sync"
+            >
+              <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
+            </button>
+          )}
           <button
-            onClick={async e => {
+            onClick={e => {
               e.stopPropagation()
-              await handleRefresh()
+              onRemove()
             }}
-            disabled={refreshing}
-            className="shrink-0 w-6 h-6 flex items-center justify-center rounded transition-colors disabled:opacity-40"
-            style={{ color: 'rgb(var(--accent))' }}
-            title="Sync"
+            className="shrink-0 w-6 h-6 flex items-center justify-center rounded transition-colors hover:text-[rgb(var(--fg))]"
+            style={{ color: 'rgb(var(--fg-muted))' }}
+            title="Forget — removes it from your list"
           >
-            <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
+            <X size={12} />
           </button>
-        )}
-        <button
-          onClick={e => {
-            e.stopPropagation()
-            onRemove()
-          }}
-          className="shrink-0 w-6 h-6 flex items-center justify-center rounded transition-colors hover:text-[rgb(var(--fg))]"
-          style={{ color: 'rgb(var(--fg-muted))' }}
-          title="Forget — removes it from your list"
-        >
-          <X size={12} />
-        </button>
+        </div>
       </div>
 
       {refreshNote && (
@@ -2833,13 +2903,25 @@ function SharedDriveCard({
 
       {expanded && drive.files && (
         <div className="border-t py-2 px-6" style={{ borderColor: 'rgb(var(--border))' }}>
-          {drive.files.map((file, row) => {
+          <div className="flex items-center gap-3 px-2 h-7">
+            <span className="w-3 shrink-0" aria-hidden="true" />
+            <span className="flex-1 min-w-0 flex items-center">
+              <SortButton label="Name" column="name" choice={fileSort} onPick={onPickFileSort} />
+            </span>
+            <span className="shrink-0 flex items-center">
+              <SortButton label="Size" column="size" choice={fileSort} onPick={onPickFileSort} />
+            </span>
+            <span className="w-6 shrink-0" aria-hidden="true" />
+          </div>
+          {sortedFiles.map(({ file, row }) => {
             const dl = sharedDownloads.find(t => t.id === sharedDownloadId(drive.id, file.reference, row))
 
             return (
               <div key={`${file.reference}:${row}`} className="flex items-center gap-3 px-2 py-2">
                 <Lock size={12} style={{ color: 'rgb(var(--accent))' }} />
-                <span className="text-xs font-medium flex-1 truncate">{file.name}</span>
+                <span className="text-xs font-medium flex-1 min-w-0 truncate" title={file.name}>
+                  {file.name}
+                </span>
                 <span className="text-xs shrink-0" style={{ color: 'rgb(var(--fg-muted))' }}>
                   {formatBytes(file.size)}
                 </span>
@@ -2969,6 +3051,40 @@ export default function Drive() {
   )
   const [fileSort, setFileSort] = useState<SortChoice<FileSortKey>>(() =>
     loadSort(localStorage, FILE_SORT_STORAGE, FILE_SORT_KEYS, DEFAULT_FILE_SORT),
+  )
+
+  const [sharedSort, setSharedSort] = useState<SortChoice<SharedSortKey>>(() =>
+    loadSort(localStorage, SHARED_SORT_STORAGE, SHARED_SORT_KEYS, DEFAULT_SHARED_SORT),
+  )
+  const [sharedFileSort, setSharedFileSort] = useState<SortChoice<FileSortKey>>(() =>
+    loadSort(localStorage, SHARED_FILE_SORT_STORAGE, SHARED_FILE_SORT_KEYS, DEFAULT_SHARED_FILE_SORT),
+  )
+
+  function pickSharedSort(key: SharedSortKey) {
+    const next = nextSort(sharedSort, key, SHARED_FIRST_DIR)
+
+    setSharedSort(next)
+    saveSort(localStorage, SHARED_SORT_STORAGE, next)
+  }
+
+  function pickSharedFileSort(key: FileSortKey) {
+    const next = nextSort(sharedFileSort, key, FILE_FIRST_DIR)
+
+    setSharedFileSort(next)
+    saveSort(localStorage, SHARED_FILE_SORT_STORAGE, next)
+  }
+
+  const sortedShared = sortShared(
+    sharedDrives.drives.map(drive => ({
+      drive,
+      id: drive.id,
+      name: drive.name,
+      sizeBytes: sharedDriveSize(drive),
+      items: drive.files ? drive.files.length : null,
+      from: sharedFromLabel(drive).text,
+      added: drive.addedAt || null,
+    })),
+    sharedSort,
   )
 
   function pickDriveSort(key: DriveSortKey) {
@@ -3380,16 +3496,19 @@ export default function Drive() {
               No shared drives yet. When someone shares a drive with you, paste the share link here.
             </p>
           ) : (
-            <div className="border-t" style={{ borderColor: 'rgb(var(--border))' }}>
-              {sharedDrives.drives.map(drive => (
+            <DriveList>
+              <SharedListHeader choice={sharedSort} onPick={pickSharedSort} />
+              {sortedShared.map(({ drive }) => (
                 <SharedDriveCard
                   key={drive.id}
                   drive={drive}
                   onRemove={() => sharedDrives.remove(drive.id)}
                   onRefresh={() => sharedDrives.reload()}
+                  fileSort={sharedFileSort}
+                  onPickFileSort={pickSharedFileSort}
                 />
               ))}
-            </div>
+            </DriveList>
           )
         ) : stamps === undefined ? null : !drivesKnown ? (
           drivesNotLoaded

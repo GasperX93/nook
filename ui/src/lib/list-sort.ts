@@ -40,6 +40,32 @@ export interface DriveSortRow {
   ttlSeconds: number | null
 }
 
+export type SharedSortKey = 'name' | 'size' | 'items' | 'from' | 'added'
+
+export const SHARED_FIRST_DIR: Record<SharedSortKey, SortDir> = {
+  name: 'asc',
+  size: 'desc',
+  items: 'desc',
+  from: 'asc',
+  added: 'desc',
+}
+
+export const DEFAULT_SHARED_SORT: SortChoice<SharedSortKey> = { key: 'added', dir: 'desc' }
+
+/** A drive someone shared with you. Days left and usage are the owner's, so they are not here. */
+export interface SharedSortRow {
+  id: string
+  name: string
+  /** Sum of its files; null while the file list is not known. */
+  sizeBytes: number | null
+  /** Number of files; null while the file list is not known. */
+  items: number | null
+  /** Who shared it, as shown (a contact name or a short address). */
+  from: string
+  /** When it was added here (ms). */
+  added: number | null
+}
+
 export interface FileSortRow {
   id: string
   name: string
@@ -118,6 +144,28 @@ export function sortFiles<T extends FileSortRow>(rows: readonly T[], choice: Sor
   }
 }
 
+export function sortShared<T extends SharedSortRow>(rows: readonly T[], choice: SortChoice<SharedSortKey>): T[] {
+  const sign = choice.dir === 'asc' ? 1 : -1
+
+  switch (choice.key) {
+    case 'name':
+      return [...rows].sort((a, b) => byName(a, b) * sign)
+    case 'from':
+      return [...rows].sort(
+        (a, b) =>
+          a.from.localeCompare(b.from, undefined, { sensitivity: 'base', numeric: true }) * sign || byName(a, b),
+      )
+    case 'size':
+      return sortByValue(rows, r => r.sizeBytes, choice.dir)
+    case 'items':
+      return sortByValue(rows, r => r.items, choice.dir)
+    case 'added':
+      return sortByValue(rows, r => r.added, choice.dir)
+    default:
+      return [...rows]
+  }
+}
+
 /**
  * Newest file date of a drive. Only file dates count: a drive with no files
  * has no last upload, whatever its type. `fallback` stands in for a file that
@@ -139,6 +187,8 @@ export function lastUploadOf(fileDates: readonly (number | undefined | null)[], 
 
 export const DRIVE_SORT_STORAGE = 'nook.driveSort.v1'
 export const FILE_SORT_STORAGE = 'nook.fileSort.v1'
+export const SHARED_SORT_STORAGE = 'nook.sharedSort.v1'
+export const SHARED_FILE_SORT_STORAGE = 'nook.sharedFileSort.v1'
 
 type ReadStorage = Pick<Storage, 'getItem'>
 type WriteStorage = Pick<Storage, 'setItem'>
@@ -178,6 +228,10 @@ export function saveSort<K extends string>(
 
 export const DRIVE_SORT_KEYS: readonly DriveSortKey[] = ['name', 'size', 'items', 'lastUpload', 'expires']
 export const FILE_SORT_KEYS: readonly FileSortKey[] = ['name', 'size', 'uploaded']
+export const SHARED_SORT_KEYS: readonly SharedSortKey[] = ['name', 'size', 'items', 'from', 'added']
+/** A shared file carries a name and a size, no upload date. */
+export const SHARED_FILE_SORT_KEYS: readonly FileSortKey[] = ['name', 'size']
+export const DEFAULT_SHARED_FILE_SORT: SortChoice<FileSortKey> = { key: 'name', dir: 'asc' }
 
 // ── Dates as shown in the lists ──────────────────────────────────────────────
 
