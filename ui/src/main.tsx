@@ -6,7 +6,9 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router-dom'
 import { WagmiProvider } from 'wagmi'
 import App from './App'
+import { OpenFromNook } from './components/OpenFromNook'
 import './index.css'
+import { takeApiKey } from './lib/api-key'
 import { useAppStore } from './store/app'
 import { wagmiConfig } from './wagmi'
 
@@ -19,10 +21,27 @@ const queryClient = new QueryClient({
   },
 })
 
-// Read API key from URL (?v=...) — injected by the Electron backend when opening the dashboard.
-// Falls back to VITE_API_KEY for local development without the Electron wrapper.
-const params = new URLSearchParams(window.location.search)
-const apiKey = params.get('v') ?? import.meta.env.VITE_API_KEY ?? null
+// The API key arrives in the address (?v=…), put there by Nook when it opens
+// the dashboard. It is taken out of the address at once and kept for this tab
+// (lib/api-key.ts). VITE_API_KEY: local development without the Electron wrapper.
+function tabStorage(): Storage | null {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+const { apiKey, cleanedSearch } = takeApiKey(window.location.search, tabStorage(), import.meta.env.VITE_API_KEY)
+
+if (cleanedSearch !== null) {
+  // replaceState: the address with the key does not stay in the tab's history either.
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${window.location.pathname}${cleanedSearch}${window.location.hash}`,
+  )
+}
 
 if (apiKey) {
   useAppStore.getState().setApiKey(apiKey)
@@ -35,9 +54,7 @@ createRoot(container).render(
     <WagmiProvider config={wagmiConfig}>
       <QueryClientProvider client={queryClient}>
         <RainbowKitProvider theme={darkTheme({ accentColor: '#262a36', accentColorForeground: '#f0f4f8' })}>
-          <HashRouter>
-            <App />
-          </HashRouter>
+          <HashRouter>{apiKey ? <App /> : <OpenFromNook />}</HashRouter>
         </RainbowKitProvider>
       </QueryClientProvider>
     </WagmiProvider>

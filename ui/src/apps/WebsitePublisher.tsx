@@ -1,7 +1,7 @@
 import { Check, ChevronRight, Copy, ExternalLink, Globe, Link, Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { calcStampCost, depthToBytes, DURATION_PRESETS, getBeeUrl, plurToBzz, SIZE_PRESETS } from '../api/bee'
+import { calcStampCost, depthToBytes, DURATION_PRESETS, plurToBzz, SIZE_PRESETS, swarmContentUrl } from '../api/bee'
 import { useBeeHealth, useBuyStamp, useChainState, useWallet } from '../api/queries'
 import { useAppStore } from '../store/app'
 import { useUpload } from '../hooks/useUpload'
@@ -759,7 +759,7 @@ export default function WebsitePublisher() {
                   {copied ? 'Copied' : 'Copy live link'}
                 </button>
                 <a
-                  href={`${getBeeUrl()}/bzz/${result.feedManifestAddress}/`}
+                  href={swarmContentUrl(result.feedManifestAddress)}
                   target="_blank"
                   rel="noreferrer"
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium"
@@ -805,7 +805,7 @@ export default function WebsitePublisher() {
                   {copied ? 'Copied' : 'Copy hash'}
                 </button>
                 <a
-                  href={`${getBeeUrl()}/bzz/${result.hash}/`}
+                  href={swarmContentUrl(result.hash)}
                   target="_blank"
                   rel="noreferrer"
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium"

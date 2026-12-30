@@ -153,7 +153,9 @@ export async function runLauncher() {
   rebuildElectronTray()
   await subprocess
   logger.info('Bee subprocess finished running')
-  recordExit(Date.now())
+  // Aborted before it ended = Nook stopped it (Stop, Restart, the light-mode
+  // switch, an update): not a crash, however short the run was.
+  recordExit(Date.now(), abortController.signal.aborted)
   abortController.abort()
   BeeManager.signalStopped()
   rebuildElectronTray()
@@ -170,9 +172,57 @@ async function launchBee(abortController?: AbortController) {
   return runProcess(getPath(getBeeExecutable()), ['start', `--config=${configPath}`], abortController)
 }
 
-async function runProcess(command: string, args: string[], abortController: AbortController): Promise<void> {
+/**
+ * How long Bee gets to shut down after the interrupt before it is killed. Bee
+ * closes its stores on the way out, and a kill in the middle of that is worse
+ * than a slow quit. Bee 2.8.5 has no overall limit of its own (cmd/bee/cmd/
+ * start.go waits for Shutdown or a second signal); inside Shutdown one step,
+ * letting running API requests finish, is limited to 15 s (pkg/node/node.go),
+ * and the stores close after it. So: four times that step.
+ * Seen in Nook's logs on a light node with nothing running: under 0.3 s (two
+ * complete shutdowns only — not a measurement of a busy node).
+ */
+export const STOP_GRACE_MS = 60_000
+
+/**
+ * Runs a process until it has EXITED. Aborting asks it to stop (SIGINT) and
+ * the promise still settles only once it is gone: callers that stop Bee and
+ * then start it again, rewrite its config or quit Nook rely on that.
+ *
+ * (`spawn(…, { signal })` is not used: on abort Node emits `error` at once,
+ * long before the process has exited — so "stopped" was reported while Bee
+ * was still shutting down and still held its ports.)
+ */
+export async function runProcess(
+  command: string,
+  args: string[],
+  abortController: AbortController,
+  graceMs = STOP_GRACE_MS,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const subprocess = spawn(command, args, { signal: abortController.signal, killSignal: 'SIGINT' })
+    const subprocess = spawn(command, args)
+    let killTimer: ReturnType<typeof setTimeout> | null = null
+    const exited = () => subprocess.exitCode !== null || subprocess.signalCode !== null
+
+    const onAbort = () => {
+      if (exited() || subprocess.pid === undefined) return
+      // Windows has no SIGINT: there this ends the process at once, as before.
+      subprocess.kill('SIGINT')
+      killTimer = setTimeout(() => {
+        if (exited()) return
+        logger.error(`process did not stop within ${graceMs / 1000}s of the interrupt — killing it`)
+        subprocess.kill('SIGKILL')
+      }, graceMs)
+    }
+
+    if (abortController.signal.aborted) onAbort()
+    else abortController.signal.addEventListener('abort', onAbort, { once: true })
+
+    const settled = () => {
+      if (killTimer) clearTimeout(killTimer)
+      killTimer = null
+      abortController.signal.removeEventListener('abort', onAbort)
+    }
 
     // Print the logs to console
     subprocess.stdout.pipe(process.stdout)
@@ -189,15 +239,27 @@ async function runProcess(command: string, args: string[], abortController: Abor
     subprocess.stderr.on('data', chunk => logWriter.write(chunk))
 
     subprocess.on('close', code => {
+      settled()
       void logWriter.close()
 
-      if (code === 0) {
+      // A stop that was asked for is not a failure, whatever the exit code.
+      if (code === 0 || abortController.signal.aborted) {
         resolve()
       } else {
         reject(`process exited with non-zero status code: ${code}`)
       }
     })
     subprocess.on('error', error => {
+      // Never started (e.g. the binary is missing): there will be no exit to
+      // wait for. Any other error (a signal that could not be sent) leaves
+      // the process running — keep waiting for its exit.
+      if (subprocess.pid !== undefined) {
+        logger.error(error)
+
+        return
+      }
+      settled()
+      void logWriter.close()
       reject(error)
     })
   })

@@ -33,6 +33,11 @@ function hexKey(v: string): string {
 }
 
 /** The "Shared with me" entry a drive link points at, if we have it. */
+/** Where a shared drive is shown: the Shared with me tab, with that drive opened and in view. */
+export function sharedDriveLink(id?: string): string {
+  return id ? `/drive?tab=shared&shared=${encodeURIComponent(id)}` : '/drive?tab=shared'
+}
+
 export function findSharedDriveForLink(link: string | undefined): SharedDrive | undefined {
   const parsed = link ? parseShareLink(link) : null
 
@@ -89,7 +94,7 @@ export function applyDriveMessages(messages: StoredMessage[], senderName: string
         body: now
           ? `${senderName} removed your access to “${names.get(d.id)}”.`
           : `${senderName} gave you access to “${names.get(d.id)}” again.`,
-        link: '/drive?tab=shared',
+        link: sharedDriveLink(d.id),
       })
       .catch(() => undefined)
   }

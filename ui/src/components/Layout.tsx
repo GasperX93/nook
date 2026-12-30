@@ -34,7 +34,7 @@ import { useDerivedKey } from '../hooks/useDerivedKey'
 import { useAutoPublish } from '../hooks/useAutoPublish'
 import { useInboxPolling } from '../hooks/useInboxPolling'
 import { FEEDBACK_URL } from '../lib/links'
-import { isSystemStamp, pickMessagingStamp } from '../lib/system-stamp'
+import { isSystemStamp, pickMessagingStamp, reclaimableIdSet } from '../lib/system-stamp'
 import { useOutboxDrain } from '../hooks/useOutboxDrain'
 import { hasKnownIdentity, hasLegacyIdentityPendingMove } from '../notify/active-identity'
 import { dismissOtherBrowserNotice, OTHER_BROWSER_EVENT, showOtherBrowserNotice } from '../notify/other-browser'
@@ -105,7 +105,8 @@ export default function Layout() {
   const noUsableMessagingSpace =
     status?.mode === 'light' &&
     stampsLoaded &&
-    pickMessagingStamp(stamps, new Set((reclaimableForPick ?? []).map(d => d.batchId))) === null
+    reclaimableForPick !== undefined &&
+    pickMessagingStamp(stamps, reclaimableIdSet(reclaimableForPick)) === null
   // The reserve was just bought but Bee hasn't confirmed it usable yet
   // (~2 min of blocks). Asking for money that's already spent contradicts
   // the "reserved space set aside" bell — show a neutral settling state

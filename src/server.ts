@@ -10,22 +10,23 @@ import serve from 'koa-static'
 import * as path from 'path'
 import { Readable } from 'stream'
 
-import { ethers } from 'ethers'
-
 import PACKAGE_JSON from '../package.json'
 import { isApiKey } from './api-key'
 import {
   friendlyChainError,
   BATCH_CREATE_GAS_LIMIT,
+  CANNOT_RECEIVE_XDAI,
   isNotifyCalldata,
   redeemGiftCode,
   sendBzzTransaction,
+  sendNativeMax,
   sendNativeTransaction,
   sendRegistryNotification,
 } from './blockchain'
 import { clearIdentityCache, isIdentityCacheAvailable, readIdentityCache, writeIdentityCache } from './identity-cache'
 import { isBackupAddress, readContactBackup, writeContactBackup } from './contact-backup'
 import { readConfigYaml, readWalletPasswordOrThrow, writeConfigYaml } from './config'
+import { pauseChequebookRefill } from './chequebook-monitor'
 import { getForeignBee } from './foreign-bee'
 import { checkFundingNow } from './funding-monitor'
 import { runLauncher } from './launcher'
@@ -75,6 +76,9 @@ import { getWalletActivity } from './wallet-activity'
 import { getStatus } from './status'
 import { resetCrashLoop } from './supervisor'
 import { fetchWithTimeout } from './fetch-timeout'
+import { runManualExtend } from './manual-extend'
+import { parseChequebookAmount, parseWithdrawRequest } from './withdraw-request'
+import { isBatchDepth, isCollectionPath, isPlainObject, isPositiveAmount, isSwarmReference } from './input-checks'
 import { writeFeedUpdate } from './feed-update'
 import { changeDriveData, importDriveData, loadDriveStore, parseOps, type DriveImport } from './drive-data'
 import { changeAccess, driveHead, grantAccess, uploadActMetadata, type ActBee } from './act-head'
@@ -459,7 +463,15 @@ export function runServer() {
     }
   })
   router.post('/config', context => {
-    writeConfigYaml(context.request.body as Record<string, string>)
+    // A string or an array would be written into config.yaml key by key.
+    if (!isPlainObject(context.request.body)) {
+      context.status = 400
+      context.body = { message: 'The config change must be an object of settings' }
+
+      return
+    }
+
+    writeConfigYaml(context.request.body)
     context.body = readConfigYaml()
   })
   router.get('/config', context => {
@@ -617,9 +629,11 @@ export function runServer() {
       autoExtendMonths?: number
     }
 
-    if (!amount || !depth) {
+    // Checked before anything is sent or noted: a malformed amount used to fail
+    // inside the purchase and was answered like a payment of unknown fate.
+    if (!isPositiveAmount(amount) || !isBatchDepth(depth)) {
       context.status = 400
-      context.body = { message: 'amount and depth are required' }
+      context.body = { message: 'amount (a whole number above zero) and depth (17 or more) are required' }
 
       return
     }
@@ -663,6 +677,29 @@ export function runServer() {
     }
   })
 
+  // "Extend drive" by hand: more time, and for a normal drive more space
+  // (manual-extend.ts). Body: { batchId, amount (per chunk), depth? }.
+  router.post('/extend-drive', async context => {
+    const answer = await runManualExtend(context.request.body, {
+      beeFetch: async (beePath, init, timeoutMs = 15_000) => {
+        const beePassword = readConfigYaml().password as string | undefined
+
+        return fetchWithTimeout(
+          `http://127.0.0.1:1633${beePath}`,
+          { ...init, headers: beePassword ? { Authorization: `Bearer ${beePassword}` } : {} },
+          timeoutMs,
+        )
+      },
+      isReclaimable: isReclaimableBatch,
+      isForeignBee: () => Boolean(getForeignBee()),
+      recordTopup: record => recordPurchase({ kind: 'topup', ...record }),
+      log: message => logger.info(message),
+    })
+
+    context.status = answer.status
+    context.body = answer.body
+  })
+
   // ─── Reclaimable drives (#99) ─────────────────────────────────────────────
   // Drives whose batches are stamped client-side by the reclaimable engine, so
   // deleting a file frees its slots and capacity comes back. Batches created
@@ -679,14 +716,14 @@ export function runServer() {
       autoExtendMonths?: number
     }
 
-    if (!amount || !depth) {
+    if (!isPositiveAmount(amount) || !isBatchDepth(depth)) {
       context.status = 400
-      context.body = { message: 'amount and depth are required' }
+      context.body = { message: 'amount (a whole number above zero) and depth are required' }
 
       return
     }
 
-    if (!Number.isInteger(depth) || depth < MIN_RECLAIMABLE_DEPTH) {
+    if (depth < MIN_RECLAIMABLE_DEPTH) {
       context.status = 400
       context.body = { message: `Reclaimable drives require depth ${MIN_RECLAIMABLE_DEPTH} or higher` }
 
@@ -1112,6 +1149,17 @@ export function runServer() {
       return
     }
 
+    // Both end up in a URL to Bee, sent with Bee's password. A route parameter
+    // arrives decoded, so without this `..%2F..%2Fwallet` would leave /bzz/.
+    const queryPath = context.query.path
+
+    if (!isSwarmReference(hash) || (typeof queryPath === 'string' && !isCollectionPath(queryPath))) {
+      context.status = 400
+      context.body = { message: 'Not a valid address or file path' }
+
+      return
+    }
+
     try {
       const beePassword = readConfigYaml().password as string | undefined
       const headers: Record<string, string> = {
@@ -1129,17 +1177,20 @@ export function runServer() {
       if (filePath) {
         const encoded = filePath.split('/').map(encodeURIComponent).join('/')
 
-        response = await fetch(`http://127.0.0.1:1633/bzz/${hash}/${encoded}`, { headers, redirect: 'follow' })
+        response = await actTransferFetch(`http://127.0.0.1:1633/bzz/${hash}/${encoded}`, headers)
       } else {
         // Try /bzz first (files/collections), then /bytes (raw data like metadata)
-        response = await fetch(`http://127.0.0.1:1633/bzz/${hash}/`, { headers, redirect: 'follow' })
+        response = await actTransferFetch(`http://127.0.0.1:1633/bzz/${hash}/`, headers)
 
         if (!response.ok) {
-          response = await fetch(`http://127.0.0.1:1633/bytes/${hash}`, { headers })
+          // The first answer is not read: let go of it, or its connection stays open.
+          await response.body?.cancel().catch((): void => undefined)
+          response = await actTransferFetch(`http://127.0.0.1:1633/bytes/${hash}`, headers)
         }
       }
 
       if (!response.ok) {
+        await response.body?.cancel().catch((): void => undefined)
         context.status = response.status
         context.body = { message: `ACT download failed: ${response.statusText}` }
 
@@ -1276,29 +1327,29 @@ export function runServer() {
   })
 
   router.post('/withdraw', async context => {
-    const { token, amount, to } = context.request.body as { token: string; amount: string; to: string }
+    const request = parseWithdrawRequest(context.request.body)
 
-    if (!token || !amount || !to) {
+    if ('error' in request) {
       context.status = 400
-      context.body = { message: 'token, amount, and to are required' }
+      context.body = { message: request.error }
 
       return
     }
-
-    if (!ethers.utils.isAddress(to)) {
-      context.status = 400
-      context.body = { message: 'Invalid destination address' }
-
-      return
-    }
+    const { to } = request
     const blockchainRpcEndpoint = nookRpcUrl()
     const privateKeyString = await getPrivateKey()
 
+    // Bee's refill and this withdraw sign from the same wallet: no refill
+    // while one is going out (chequebook-monitor.ts).
+    pauseChequebookRefill()
+
     try {
       const result =
-        token === 'bzz'
-          ? await sendBzzTransaction(privateKeyString, to, amount, blockchainRpcEndpoint)
-          : await sendNativeTransaction(privateKeyString, to, amount, blockchainRpcEndpoint)
+        request.token === 'bzz'
+          ? await sendBzzTransaction(privateKeyString, to, request.amount, blockchainRpcEndpoint)
+          : request.max
+            ? await sendNativeMax(privateKeyString, to, blockchainRpcEndpoint)
+            : await sendNativeTransaction(privateKeyString, to, request.amount, blockchainRpcEndpoint)
 
       context.body = { success: true, txHash: result.transaction.hash }
     } catch (error) {
@@ -1310,6 +1361,8 @@ export function runServer() {
         friendly = 'A previous transaction is still pending. Please wait a moment and try again.'
       } else if (msg.includes('INSUFFICIENT_FUNDS') || msg.includes('insufficient funds')) {
         friendly = 'Insufficient funds to cover gas fees.'
+      } else if (msg.includes(CANNOT_RECEIVE_XDAI)) {
+        friendly = 'This address cannot receive xDAI: it is a contract that refuses plain transfers. Nothing was sent.'
       } else if (msg.includes('UNPREDICTABLE_GAS_LIMIT')) {
         friendly = 'Transaction failed — make sure no other Bee node is running on the same port.'
       } else if (msg && !friendlyChainError(msg)) {
@@ -1321,11 +1374,11 @@ export function runServer() {
   })
 
   router.post('/chequebook-withdraw', async context => {
-    const { amount } = context.request.body as { amount: string }
+    const requested = parseChequebookAmount(context.request.body)
 
-    if (!amount) {
+    if (requested === null) {
       context.status = 400
-      context.body = { message: 'amount is required' }
+      context.body = { message: 'amount must be a whole number above zero' }
 
       return
     }
@@ -1333,7 +1386,6 @@ export function runServer() {
     try {
       const result = await makeBee().chequebook.getBalance()
       const available = result.availableBalance.toPLURBigInt()
-      const requested = BigInt(amount)
 
       if (requested > available) {
         context.status = 400
@@ -1347,10 +1399,18 @@ export function runServer() {
 
       if (beePassword) headers.Authorization = `Bearer ${beePassword}`
 
-      const res = await fetch(`http://127.0.0.1:1633/chequebook/withdraw?amount=${amount}`, {
-        method: 'POST',
-        headers,
-      })
+      // Before it is sent: the refill check must not answer this withdrawal
+      // with a deposit out of the wallet the user is about to send from.
+      pauseChequebookRefill()
+
+      // The checked number, not the text that was sent.
+      // Bee answers when the transaction is sent, not when it is mined; 30 s as
+      // for the monitor's deposit (chequebook-monitor.ts).
+      const res = await fetchWithTimeout(
+        `http://127.0.0.1:1633/chequebook/withdraw?amount=${requested.toString()}`,
+        { method: 'POST', headers },
+        30_000,
+      )
 
       if (!res.ok) {
         const text = await res.text()
@@ -1394,10 +1454,11 @@ async function createFeedUpdate(topicHex: string, referenceHex: string, stampId:
 }
 
 /**
- * #139: manual "Extend duration" reaches Bee as PATCH /stamps/topup/{id}/{amount}
- * through the /bee-api proxy (auto-extend calls Bee directly and records its
- * own charge-executed event — no double counting). The batch lookup supplies
- * the depth for the exact cost and the drive's current name.
+ * #139: a top-up sent through the /bee-api proxy by something other than the
+ * dashboard (a script, curl). The dashboard's own "Extend drive" goes through
+ * POST /extend-drive, which records the payment itself; auto-extend calls Bee
+ * directly and records its own charge-executed event — no double counting.
+ * The batch lookup supplies the depth for the exact cost and the drive's name.
  */
 async function observeProxiedTopup(method: string, beePath: string): Promise<void> {
   const match = method === 'PATCH' && /^\/stamps\/topup\/([0-9a-fA-F]{64})\/(\d+)$/.exec(beePath)
@@ -1433,6 +1494,21 @@ function beeStatus(error: unknown): number | undefined {
 }
 
 /** The Bee calls that move an encrypted drive's ACT head (act-head.ts). Bee's ACT endpoints need the API password. */
+// Time limits for the encrypted-drive calls, which had none: a Bee that hangs
+// left the request (and the dashboard's spinner) waiting for ever. The same
+// two limits as the /bee-api proxy: short for a control call, long for a
+// file's bytes (the limit covers the whole transfer, not only the first byte).
+const ACT_CONTROL_TIMEOUT_MS = 5 * 60_000
+const ACT_TRANSFER_TIMEOUT_MS = 60 * 60_000
+
+async function actControlFetch(url: string, options: RequestInit = {}): Promise<Response> {
+  return fetchWithTimeout(url, options, ACT_CONTROL_TIMEOUT_MS)
+}
+
+async function actTransferFetch(url: string, headers: Record<string, string>): Promise<Response> {
+  return fetchWithTimeout(url, { headers, redirect: 'follow' }, ACT_TRANSFER_TIMEOUT_MS)
+}
+
 function makeActBee(): ActBee {
   const authHeaders = (): Record<string, string> => {
     const beePassword = readConfigYaml().password as string | undefined
@@ -1442,7 +1518,7 @@ function makeActBee(): ActBee {
 
   return {
     async createGrantees(stampId, grantees, historyRef) {
-      const response = await fetch('http://127.0.0.1:1633/grantee', {
+      const response = await actControlFetch('http://127.0.0.1:1633/grantee', {
         method: 'POST',
         headers: {
           ...authHeaders(),
@@ -1457,12 +1533,14 @@ function makeActBee(): ActBee {
         const errBody = await response.text().catch(() => '')
         throw new BeeHttpError(`Create grantees failed: ${response.status} ${errBody}`, response.status)
       }
-      const result = (await response.json()) as { ref: string; historyref: string }
+      const result = (await response.json()) as { ref?: string; historyref?: string }
+      const newHistoryRef = response.headers.get('swarm-act-history-address') || result.historyref
 
-      return {
-        ref: result.ref,
-        historyRef: response.headers.get('swarm-act-history-address') ?? result.historyref ?? '',
-      }
+      // An empty history kept as the drive's head would cut the chain for
+      // everyone who has access — fail here, like patchGrantees does.
+      if (!result.ref || !newHistoryRef) throw new Error('Bee returned no grantee list or history')
+
+      return { ref: result.ref, historyRef: newHistoryRef }
     },
     // Plain fetch, not bee-js: Bee 2.8.4 answers with an 81-byte list reference
     // (#5744), which Nook keeps and passes on as a plain string. bee-js 14 has
@@ -1470,7 +1548,7 @@ function makeActBee(): ActBee {
     // after Bee had already made the change.
     async patchGrantees(stampId, granteeRef, historyRef, add, revoke) {
       const keys = (list?: string[]) => (list ?? []).map(key => new PublicKey(key).toCompressedHex())
-      const response = await fetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
+      const response = await actControlFetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
         method: 'PATCH',
         headers: {
           ...authHeaders(),
@@ -1492,7 +1570,7 @@ function makeActBee(): ActBee {
       return { ref: result.ref, historyRef: result.historyref }
     },
     async listGrantees(granteeRef) {
-      const response = await fetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
+      const response = await actControlFetch(`http://127.0.0.1:1633/grantee/${encodeURIComponent(granteeRef)}`, {
         headers: authHeaders(),
       })
 
@@ -1506,7 +1584,7 @@ function makeActBee(): ActBee {
       return keys.map(key => new PublicKey(key).toString())
     },
     async uploadActBytes(stampId, data, historyRef) {
-      const response = await fetch('http://127.0.0.1:1633/bytes', {
+      const response = await actControlFetch('http://127.0.0.1:1633/bytes', {
         method: 'POST',
         headers: {
           ...authHeaders(),

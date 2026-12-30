@@ -7,7 +7,7 @@ import Messages, { ConnectionStatusBadge } from '../apps/Messages'
 import { useAddresses, useReclaimableDrives, useStamps } from '../api/queries'
 import { useDerivedKey } from '../hooks/useDerivedKey'
 import { bytesToHex } from '../lib/hex'
-import { pickMessagingStamp } from '../lib/system-stamp'
+import { pickMessagingStamp, reclaimableIdSet } from '../lib/system-stamp'
 import { movedFromLegacyIdentity } from '../notify/active-identity'
 import { deriveConnectionState, getMyDisplayName, hasInboundSince, markInviteAccepted } from '../notify/contact-state'
 import { sendInviteAck } from '../notify/invite-ack'
@@ -40,6 +40,9 @@ function formatDate(ts: number): string {
 
 type AddMode = 'registry' | 'share-link'
 type SortMode = 'name' | 'date' | 'address'
+
+const OWN_ADDRESS_MESSAGE =
+  'This is your own Nook address. Add the address or contact link of the person you want to reach.'
 
 export default function Contacts() {
   const bee = useMemo(() => new Bee(BEE_URL), [])
@@ -233,7 +236,7 @@ export default function Contacts() {
       // "connected" (best-effort; no on-chain cost, we're mutual contacts now).
       // Same space as every other message — never a deletable drive (its
       // slots are ledger-managed; a Bee-stamped write is refused, #99).
-      const stampId = pickMessagingStamp(stamps, new Set((reclaimable ?? []).map(d => d.batchId)))?.batchID ?? ''
+      const stampId = pickMessagingStamp(stamps, reclaimableIdSet(reclaimable))?.batchID ?? ''
 
       if (signer && stampId) {
         void sendInviteAck(bee, signer, stampId, senderContact, getMyDisplayName() || swarmIdAccount?.name || '')
@@ -274,6 +277,11 @@ export default function Contacts() {
       ? 'connected'
       : deriveConnectionState(selectedId, hasInbound)
 
+  /** Your own Nook address: adding it would make a contact (and an invitation) to yourself. */
+  function isOwnAddress(address: string): boolean {
+    return myAddress !== null && address.toLowerCase() === myAddress.toLowerCase()
+  }
+
   function resetAddForm() {
     setRegistryAddr('')
     setRegistryNickname('')
@@ -295,6 +303,12 @@ export default function Contacts() {
 
     if (!address) {
       setAddError('That is not a Nook address. It is 0x followed by 40 characters (0–9, a–f).')
+
+      return
+    }
+
+    if (isOwnAddress(address)) {
+      setAddError(OWN_ADDRESS_MESSAGE)
 
       return
     }
@@ -339,6 +353,12 @@ export default function Contacts() {
 
     if (!decoded.ok) {
       setAddError(decoded.error)
+
+      return
+    }
+
+    if (isOwnAddress(decoded.payload.ethAddress)) {
+      setAddError(OWN_ADDRESS_MESSAGE)
 
       return
     }

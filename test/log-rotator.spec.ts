@@ -80,6 +80,21 @@ describe('RotatingLogWriter', () => {
     expect(all).toContain('0123456789')
   })
 
+  // close() right after a write that started a rotation: the line held back
+  // for the new file was dropped (and tests that waited a fixed time for the
+  // rotation failed now and then on a slow machine).
+  test('close() during a rotation keeps what the rotation held back', async () => {
+    const writer = new RotatingLogWriter(BASE, { maxBytes: 20, maxFiles: 3 })
+
+    writer.write('first-file-content\n')
+    writer.write('second\n') // starts the rotation
+    writer.write('third\n') // held back with it
+    await writer.close() // no waiting in between
+
+    expect(readFileSync(`${BASE}.1.log`, 'utf8')).toBe('first-file-content\n')
+    expect(readFileSync(`${BASE}.0.log`, 'utf8')).toBe('second\nthird\n')
+  })
+
   test('never keeps more than maxFiles files', async () => {
     const writer = new RotatingLogWriter(BASE, { maxBytes: 10, maxFiles: 3 })
 

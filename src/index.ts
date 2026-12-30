@@ -16,8 +16,14 @@ import { startMonitorIfNeeded } from './funding-monitor'
 import { initializeBee, runKeepAliveLoop, runLauncher } from './launcher'
 import { BeeManager } from './lifecycle'
 import { logger } from './logger'
-import { extractNookUrl, flushPendingNookUrl, handleNookUrl, registerNookProtocol } from './nook-deep-link'
-import { findFreePort } from './port'
+import {
+  extractNookUrl,
+  flushPendingNookUrl,
+  handleNookUrl,
+  registerNookProtocol,
+  secondInstanceAction,
+} from './nook-deep-link'
+import { findFreePort, port } from './port'
 import { runServer } from './server'
 import { getStatus } from './status'
 
@@ -28,37 +34,44 @@ import squirrelInstallingExecution from 'electron-squirrel-startup'
 import { runMigrations } from './migration'
 import { initSplash, Splash } from './splash'
 
-runMigrations()
+/**
+ * Everything a running Nook sets up before `main()`. Only the first instance
+ * gets here: an installer start (Squirrel) and a second start both quit
+ * without touching migrations, the port or Bee.
+ */
+function bootstrap() {
+  runMigrations()
 
-if (squirrelInstallingExecution) {
-  app.quit()
+  // Nook is a tray app (the dashboard lives in the browser), so closing its last
+  // window must not quit it. Electron's default does: quitAndInstall closes the
+  // hidden splash, Nook quit before the updater could relaunch it, and an Update
+  // that failed took Nook down with Bee stopped (2026-10-24). Tray Quit and every
+  // other quit call app.quit() and still quit.
+  app.on('window-all-closed', () => undefined)
+
+  // Register nook:// protocol handler. Doing this at startup so it runs
+  // before the app's `ready` event, which is required for OS handoff to work.
+  registerNookProtocol()
+
+  // macOS: OS delivers nook:// URLs via the open-url event
+  app.on('open-url', (event, url) => {
+    if (url.startsWith('nook://')) {
+      event.preventDefault()
+      handleNookUrl(url)
+    }
+  })
+
+  // Windows / Linux: starting Nook again (by hand, or by the OS for a nook://
+  // link) starts a second instance, which hands its arguments over and quits.
+  app.on('second-instance', (_event, argv) => {
+    const action = secondInstanceAction(argv, port.value > 0)
+
+    if (action.type === 'link') handleNookUrl(action.url)
+    else if (action.type === 'dashboard') openDashboardInBrowser()
+  })
+
+  main().catch(errorHandler)
 }
-
-// Nook is a tray app (the dashboard lives in the browser), so closing its last
-// window must not quit it. Electron's default does: quitAndInstall closes the
-// hidden splash, Nook quit before the updater could relaunch it, and an Update
-// that failed took Nook down with Bee stopped (2026-10-24). Tray Quit and every
-// other quit call app.quit() and still quit.
-app.on('window-all-closed', () => undefined)
-
-// Register nook:// protocol handler. Doing this at module load so it runs
-// before the app's `ready` event, which is required for OS handoff to work.
-registerNookProtocol()
-
-// macOS: OS delivers nook:// URLs via the open-url event
-app.on('open-url', (event, url) => {
-  if (url.startsWith('nook://')) {
-    event.preventDefault()
-    handleNookUrl(url)
-  }
-})
-
-// Windows / Linux: OS launches a second instance with the URL in argv
-app.on('second-instance', (_event, argv) => {
-  const url = extractNookUrl(argv)
-
-  if (url) handleNookUrl(url)
-})
 
 function errorHandler(e: Error | string) {
   if (splash) {
@@ -70,6 +83,9 @@ function errorHandler(e: Error | string) {
   }
 
   logger.error(e)
+
+  // Nook has no Dock icon: without this the dialog can open behind other windows.
+  if (process.platform === 'darwin') app.focus({ steal: true })
   dialog.showErrorBox('There was an error in Nook', e)
 }
 
@@ -153,4 +169,11 @@ async function main() {
   runKeepAliveLoop()
 }
 
-main().catch(errorHandler)
+// The single-instance lock comes first. It used to be taken at the very end of
+// startup, after the port check — so a second start failed on "Port 3054 is
+// already in use" before it could hand a nook:// link to the running Nook.
+if (squirrelInstallingExecution || !app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  bootstrap()
+}

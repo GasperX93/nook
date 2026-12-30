@@ -37,6 +37,18 @@ describe('supervisor', () => {
     expect(getSupervisorStatus().consecutiveFastCrashes).toBe(0)
   })
 
+  test('a short run that Nook itself stopped is not a crash', () => {
+    let t = 0
+
+    for (let i = 0; i < 6; i++) {
+      recordStart(t)
+      recordExit((t += 5_000), true) // Stop or Restart 5 s after a start
+    }
+    expect(getSupervisorStatus().consecutiveFastCrashes).toBe(0)
+    expect(getSupervisorStatus().crashLoop).toBe(false)
+    expect(canAttemptStart(t)).toBe(true)
+  })
+
   test('fast crashes back off exponentially', () => {
     let t = 0
     recordStart(t)

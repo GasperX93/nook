@@ -245,14 +245,3 @@ export function useBuyStamp() {
     },
   })
 }
-
-export function useTopupStamp() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async ({ id, amount }: { id: string; amount: string }) => beeApi.topupStamp(id, amount),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['bee', 'stamps'] })
-    },
-  })
-}

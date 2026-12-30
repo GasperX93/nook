@@ -16,9 +16,9 @@ import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
 import { Switch } from '../components/ui/switch'
 import { serverApi } from '../api/server'
-import { useAppUpdate } from '../hooks/useAppUpdate'
+import { NOT_BACK_HINT, useAppUpdate } from '../hooks/useAppUpdate'
 import { FEEDBACK_URL } from '../lib/links'
-import { isReserveBatch, isSystemStamp } from '../lib/system-stamp'
+import { isReserveBatch, isSystemStamp, SYSTEM_STAMP_MONTHS } from '../lib/system-stamp'
 import { useAppStore } from '../store/app'
 
 type SettingsTab = 'general' | 'network'
@@ -87,7 +87,7 @@ export default function Settings() {
     if (!systemStamp || renewSaving) return
     setRenewSaving(true)
     try {
-      await serverApi.setAutoExtend(systemStamp.batchID, next, 3)
+      await serverApi.setAutoExtend(systemStamp.batchID, next, SYSTEM_STAMP_MONTHS)
       setAutoRenewOn(next)
     } catch {
       // keep old state
@@ -189,7 +189,7 @@ export default function Settings() {
                 {updateInfo?.current}.
                 {appUpdate.busy && (
                   <span className="block text-xs mt-0.5" style={{ color: 'rgb(var(--fg-muted))' }}>
-                    Nook restarts in a moment, then this page reloads.
+                    {appUpdate.notBack ? NOT_BACK_HINT : 'Nook restarts in a moment, then this page reloads.'}
                   </span>
                 )}
                 {appUpdate.stuck && (
@@ -212,7 +212,7 @@ export default function Settings() {
                   className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-60"
                   style={{ backgroundColor: 'rgb(var(--accent))', color: 'rgb(var(--primary-foreground))' }}
                 >
-                  {appUpdate.busy ? 'Updating…' : 'Update'}
+                  {appUpdate.notBack ? 'Waiting for Nook…' : appUpdate.busy ? 'Updating…' : 'Update'}
                 </button>
               ) : (
                 <a
