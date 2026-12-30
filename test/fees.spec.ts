@@ -1,6 +1,13 @@
 import { BigNumber, utils } from 'ethers'
 
-import { feesFrom, friendlyChainError, MIN_PRIORITY_FEE } from '../src/blockchain'
+import {
+  feesFrom,
+  friendlyChainError,
+  gasLimitWithMargin,
+  MIN_PRIORITY_FEE,
+  refusedByReceiver,
+} from '../src/blockchain'
+import { configWithoutSecrets } from '../src/status'
 
 describe('transaction fees (F-2)', () => {
   it('pays at least the minimum tip even when the node suggests ~1 wei', () => {
@@ -32,5 +39,35 @@ describe('transaction fees (F-2)', () => {
 
     expect(friendlyChainError(raw)).toBe('The network fee changed while sending — please try again.')
     expect(friendlyChainError('replacement transaction underpriced')).toBeNull()
+  })
+})
+
+describe('xDAI to a contract', () => {
+  it('a plain transfer keeps its exact gas; a contract gets a fifth more', () => {
+    expect(gasLimitWithMargin(BigNumber.from(21_000)).toNumber()).toBe(21_000)
+    expect(gasLimitWithMargin(BigNumber.from(50_000)).toNumber()).toBe(60_000)
+  })
+
+  it('a reverted gas estimate means the address refused the transfer', () => {
+    expect(refusedByReceiver({ code: 'UNPREDICTABLE_GAS_LIMIT', message: 'cannot estimate gas' })).toBe(true)
+    expect(refusedByReceiver(new Error('execution reverted'))).toBe(true)
+  })
+
+  it('not enough funds, or a network error, is not a refusal', () => {
+    expect(
+      refusedByReceiver({ code: 'INSUFFICIENT_FUNDS', message: 'insufficient funds for gas * price + value' }),
+    ).toBe(false)
+    expect(refusedByReceiver(new Error('timeout'))).toBe(false)
+    expect(refusedByReceiver(null)).toBe(false)
+  })
+})
+
+describe('config in /status', () => {
+  it('an empty or broken config.yaml gives an empty config, not an error', () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const parsed of [undefined, null, 'just text', ['a', 'list']] as any[]) {
+      expect(configWithoutSecrets(parsed)).toEqual({})
+    }
+    expect(configWithoutSecrets({ password: 'x', 'api-addr': ':1633' })).toEqual({ 'api-addr': ':1633' })
   })
 })

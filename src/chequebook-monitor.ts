@@ -4,6 +4,7 @@ import { logger } from './logger'
 import { dismissNotification, loadNotifications, pushNotification } from './notifications'
 import { getMode } from './funding-monitor'
 import { readConfigYaml } from './config'
+import { nookRpcUrl } from './rpc'
 
 const POLL_INTERVAL_MS = 60_000
 const REFILL_THRESHOLD_PLUR = '5000000000000000' // 0.5 BZZ in PLUR (1 BZZ = 1e16 PLUR)
@@ -85,6 +86,7 @@ export function pauseChequebookRefill(ms = MANUAL_WITHDRAW_PAUSE_MS): void {
 
 export function resetChequebookMonitorForTests(): void {
   depositSentAt = null
+  pendingDeposits = []
   cooldownLogged = false
   pausedUntil = 0
   pauseLogged = false
@@ -95,6 +97,92 @@ export function resetChequebookMonitorForTests(): void {
 interface ChequebookBalance {
   totalBalance: string
   availableBalance: string
+}
+
+// ─── Reporting a deposit ─────────────────────────────────────────────────────
+
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/
+/** A deposit with no receipt after this long is given up on: never reported. */
+export const DEPOSIT_RECEIPT_WAIT_MS = 30 * 60_000
+
+/**
+ * The deposit waiting to be confirmed. Judged by its receipt on the chain —
+ * not by the chequebook balance (it can fall again at once under load) and
+ * not by Bee's pending list (it kept a cancelled transaction). In memory: a
+ * restart in between loses the notice, never the deposit.
+ */
+let pendingDeposits: { hash: string; amountPlur: bigint; sentAt: number }[] = []
+
+/** `true` mined and succeeded, `false` mined and reverted, `null` no receipt yet (or the chain could not be asked). */
+async function depositMined(hash: string): Promise<boolean | null> {
+  try {
+    const res = await fetchWithTimeout(
+      nookRpcUrl(),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [hash] }),
+      },
+      10_000,
+    )
+
+    if (!res.ok) return null
+    const { result } = (await res.json()) as { result?: { status?: string } | null }
+
+    if (!result || typeof result.status !== 'string') return null
+
+    return result.status === '0x1'
+  } catch {
+    return null
+  }
+}
+
+async function reportDepositWhenConfirmed(): Promise<void> {
+  // Usually one; a second can be sent while the first still waits.
+  for (const deposit of [...pendingDeposits]) await reportOneDeposit(deposit)
+}
+
+async function reportOneDeposit(deposit: (typeof pendingDeposits)[number]): Promise<void> {
+  const settled = () => {
+    pendingDeposits = pendingDeposits.filter(d => d !== deposit)
+  }
+  const mined = await depositMined(deposit.hash)
+
+  if (mined === null) {
+    if (Date.now() - deposit.sentAt >= DEPOSIT_RECEIPT_WAIT_MS) {
+      settled()
+      logger.warn(`Chequebook deposit ${deposit.hash} has no receipt after 30 minutes — not reported`)
+    }
+
+    return
+  }
+  settled()
+
+  if (!mined) {
+    logger.warn(`Chequebook deposit ${deposit.hash} failed on the chain — not reported`)
+
+    return
+  }
+  logger.info(`Chequebook deposit ${deposit.hash} confirmed`)
+  // Feed-only record (#138): internal rebalancing the bell should remember
+  // without interrupting anyone — no desktop notification, and repeats
+  // within a day stay out of the bell (the Activity list still shows every
+  // deposit via the ledger match).
+  const lastFunded = loadNotifications().find(n => n.type === 'chequebook-funded')
+  const suppressBell = Boolean(lastFunded && Date.now() - lastFunded.createdAt <= NOTIFY_SUPPRESS_MS)
+  const notification = pushNotification({
+    type: 'chequebook-funded',
+    title: 'Bandwidth deposit',
+    body: `${(Number(deposit.amountPlur / BigInt('1000000000000')) / 10_000).toFixed(2)} xBZZ moved from your wallet to the bandwidth chequebook.`,
+    data: { amountPlur: deposit.amountPlur.toString() },
+  })
+
+  // Repeat within a day: keep the record (the Activity ledger reads it for
+  // labels) but born-dismissed, so the bell stays quiet.
+  if (suppressBell) {
+    dismissNotification(notification.id)
+    logger.info('Chequebook refill bell suppressed (previous within 24h)')
+  }
 }
 
 interface WalletInfo {
@@ -113,6 +201,8 @@ export async function checkAndFundChequebook() {
   inFlight = true
 
   try {
+    await reportDepositWhenConfirmed()
+
     const balance = await beeGet<ChequebookBalance>('/chequebook/balance')
     const available = BigInt(balance.availableBalance)
     const threshold = BigInt(REFILL_THRESHOLD_PLUR)
@@ -182,8 +272,10 @@ export async function checkAndFundChequebook() {
     depositSentAt = Date.now()
     cooldownLogged = false
 
+    let sent: { transactionHash?: unknown } | null
+
     try {
-      await beePost(`/chequebook/deposit?amount=${depositAmount}`)
+      sent = await beePost<{ transactionHash?: unknown } | null>(`/chequebook/deposit?amount=${depositAmount}`)
     } catch (error) {
       const status = (error as { status?: number } | null)?.status
 
@@ -192,25 +284,14 @@ export async function checkAndFundChequebook() {
 
       throw error
     }
-    logger.info('Chequebook deposit sent')
-    // Feed-only record (#138): internal rebalancing the bell should remember
-    // without interrupting anyone — no desktop notification, and repeats
-    // within a day stay out of the bell (the Activity list still shows every
-    // deposit via the ledger match).
-    const lastFunded = loadNotifications().find(n => n.type === 'chequebook-funded')
-    const suppressBell = Boolean(lastFunded && Date.now() - lastFunded.createdAt <= NOTIFY_SUPPRESS_MS)
-    const notification = pushNotification({
-      type: 'chequebook-funded',
-      title: 'Bandwidth deposit',
-      body: `${(Number(depositAmount / BigInt('1000000000000')) / 10_000).toFixed(2)} xBZZ moved from your wallet to the bandwidth chequebook.`,
-      data: { amountPlur: depositAmount.toString() },
-    })
 
-    // Repeat within a day: keep the record (the Activity ledger reads it for
-    // labels) but born-dismissed, so the bell stays quiet.
-    if (suppressBell) {
-      dismissNotification(notification.id)
-      logger.info('Chequebook refill bell suppressed (previous within 24h)')
+    // Reported once the chain confirms it (below), not now: "sent" is not
+    // "arrived" — a deposit can be dropped or replaced after Bee answered.
+    if (typeof sent?.transactionHash === 'string' && TX_HASH.test(sent.transactionHash)) {
+      pendingDeposits.push({ hash: sent.transactionHash, amountPlur: depositAmount, sentAt: Date.now() })
+      logger.info(`Chequebook deposit sent (${sent.transactionHash})`)
+    } else {
+      logger.warn('Chequebook deposit sent, but Bee gave no transaction hash — it will not be reported')
     }
   } catch (err) {
     // Non-fatal — retry next interval. Chequebook may not be deployed yet

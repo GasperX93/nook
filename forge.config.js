@@ -23,6 +23,10 @@ const config = {
     // installed app's macOS identity — changing it breaks auto-update pairing
     // and Gatekeeper/notarization continuity for existing installs (#76).
     appBundleId: 'si.nook.app',
+    // Nook lives in the menu bar and the browser: with LSUIElement macOS never
+    // puts it in the Dock. Hiding the icon after start (app.dock.hide) showed
+    // it for as long as the splash was up.
+    extendInfo: { LSUIElement: true },
     protocols: [
       {
         name: 'Nook Contact',

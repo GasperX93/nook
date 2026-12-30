@@ -15,6 +15,7 @@ import { isApiKey } from './api-key'
 import {
   friendlyChainError,
   BATCH_CREATE_GAS_LIMIT,
+  CANNOT_RECEIVE_XDAI,
   isNotifyCalldata,
   redeemGiftCode,
   sendBzzTransaction,
@@ -1360,6 +1361,8 @@ export function runServer() {
         friendly = 'A previous transaction is still pending. Please wait a moment and try again.'
       } else if (msg.includes('INSUFFICIENT_FUNDS') || msg.includes('insufficient funds')) {
         friendly = 'Insufficient funds to cover gas fees.'
+      } else if (msg.includes(CANNOT_RECEIVE_XDAI)) {
+        friendly = 'This address cannot receive xDAI: it is a contract that refuses plain transfers. Nothing was sent.'
       } else if (msg.includes('UNPREDICTABLE_GAS_LIMIT')) {
         friendly = 'Transaction failed — make sure no other Bee node is running on the same port.'
       } else if (msg && !friendlyChainError(msg)) {

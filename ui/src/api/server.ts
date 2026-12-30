@@ -72,6 +72,8 @@ export interface ActivityRow {
 export interface WalletActivity {
   rows: ActivityRow[]
   degraded: boolean
+  /** `chain`: xBZZ transfers read from the chain (no plain xDAI transfers); `ledger`: Nook's own records only. */
+  source?: 'explorer' | 'chain' | 'ledger'
 }
 
 export interface NookNotification {
@@ -172,6 +174,9 @@ async function serverPatch<T>(path: string, body: unknown): Promise<T> {
 
   return response.json() as Promise<T>
 }
+
+/** Sent on `window` when this page created a bell notice. */
+export const NOTIFICATION_CREATED_EVENT = 'nook:notification-created'
 
 export const serverApi = {
   /**
@@ -426,6 +431,10 @@ export const serverApi = {
     })
 
     if (!response.ok) throw new Error(`${response.status} error`)
+
+    // Tell the bell at once (it otherwise looks every 30 s). An event, since
+    // notices are also created outside React (the transfers store).
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(NOTIFICATION_CREATED_EVENT))
 
     return response.json() as Promise<{ notification: NookNotification }>
   },

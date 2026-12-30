@@ -17,6 +17,7 @@ import { useDerivedKey } from '../hooks/useDerivedKey'
 import { useAutoGrow, useDraftExpand, useDraftFormatting } from '../hooks/useDraftFormatting'
 import { pickMessagingStamp, reclaimableIdSet } from '../lib/system-stamp'
 import { hexToBytes } from '../lib/hex'
+import { findSharedDriveForLink, sharedDriveLink } from '../notify/drive-access'
 import { REGISTRY_ADDRESS } from '../notify/constants'
 import {
   defaultInviteMessage,
@@ -702,7 +703,7 @@ export default function Messages({ initialContactId, hideContactList, hideThread
                   thread={selectedThread}
                   counterpartName={selected.nickname}
                   onAddDrive={(link, driveName) => setImportingLink({ link, driveName })}
-                  onOpenDrive={() => navigate('/drive?tab=shared')}
+                  onOpenDrive={link => navigate(sharedDriveLink(findSharedDriveForLink(link)?.id))}
                   renderStatus={renderDeliveryStatus}
                 />
               )}

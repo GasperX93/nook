@@ -47,6 +47,40 @@ export function friendlyChainError(message: string): string | null {
   return null
 }
 
+/** Marks an xDAI transfer the receiving address refused (see `refusedByReceiver`). */
+export const CANNOT_RECEIVE_XDAI = 'CANNOT_RECEIVE_XDAI'
+
+/**
+ * Did the receiving address refuse the transfer? A contract without a way to
+ * take plain xDAI reverts, and the gas estimate then fails. Not enough funds
+ * fails the estimate too, and is not this.
+ */
+export function refusedByReceiver(error: unknown): boolean {
+  const e = error as { code?: unknown; message?: unknown } | null
+  const text = `${typeof e?.code === 'string' ? e.code : ''} ${typeof e?.message === 'string' ? e.message : ''}`
+
+  if (/INSUFFICIENT_FUNDS|insufficient funds/i.test(text)) return false
+
+  return /UNPREDICTABLE_GAS_LIMIT|execution reverted/i.test(text)
+}
+
+function asReceiverRefusal(error: unknown): unknown {
+  return refusedByReceiver(error)
+    ? new Error(`${CANNOT_RECEIVE_XDAI}: the receiving address refused the transfer`)
+    : error
+}
+
+const PLAIN_TRANSFER_GAS = 21_000
+
+/**
+ * The gas limit to send with. A plain transfer costs exactly 21 000. A
+ * contract's cost was estimated for 1 wei and can be a little higher for the
+ * real amount (a first deposit writes new storage), so it gets a fifth more.
+ */
+export function gasLimitWithMargin(estimate: BigNumber): BigNumber {
+  return estimate.lte(PLAIN_TRANSFER_GAS) ? estimate : estimate.mul(120).div(100)
+}
+
 export async function sendNativeTransaction(
   privateKey: string,
   to: string,
@@ -55,7 +89,13 @@ export async function sendNativeTransaction(
 ) {
   const signer = await makeReadySigner(privateKey, blockchainRpcEndpoint)
   const fees = await feeOverrides(signer.provider as providers.JsonRpcProvider)
-  const transaction = await signer.sendTransaction({ to, value, ...fees })
+  let transaction: providers.TransactionResponse
+
+  try {
+    transaction = await signer.sendTransaction({ to, value, ...fees })
+  } catch (error) {
+    throw asReceiverRefusal(error)
+  }
   const receipt = await transaction.wait(1)
 
   return { transaction, receipt }
@@ -84,7 +124,13 @@ export async function sendNativeMax(privateKey: string, to: string, blockchainRp
   const fees = await feeOverrides(provider)
   const from = await signer.getAddress()
   // A contract (a Safe, say) needs more than the 21 000 of a plain transfer.
-  const gasLimit = await provider.estimateGas({ from, to, value: 1 })
+  let gasLimit: BigNumber
+
+  try {
+    gasLimit = gasLimitWithMargin(await provider.estimateGas({ from, to, value: 1 }))
+  } catch (error) {
+    throw asReceiverRefusal(error)
+  }
   const value = maxSendable(await provider.getBalance(from), fees.maxFeePerGas, gasLimit)
   const transaction = await signer.sendTransaction({ to, value, gasLimit, ...fees })
   const receipt = await transaction.wait(1)

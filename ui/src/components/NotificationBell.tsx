@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { type NookNotification, serverApi } from '../api/server'
+import { NOTIFICATION_CREATED_EVENT, type NookNotification, serverApi } from '../api/server'
 
 /**
  * The bell (#138) — Nook's permanent event feed.
@@ -58,6 +58,15 @@ export default function NotificationBell() {
   })
   const notifications = data?.notifications ?? []
   const unreadCount = notifications.filter(n => n.readAt === undefined).length
+
+  // A notice this page just created shows at once, not at the next look.
+  useEffect(() => {
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: ['server', 'notifications'] })
+
+    window.addEventListener(NOTIFICATION_CREATED_EVENT, refresh)
+
+    return () => window.removeEventListener(NOTIFICATION_CREATED_EVENT, refresh)
+  }, [queryClient])
 
   // Close on outside click (same pattern as WalletDropdown)
   useEffect(() => {

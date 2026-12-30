@@ -61,6 +61,8 @@ const CHECK_INTERVAL_MS = (Number(process.env.NOOK_AUTOEXTEND_CHECK_MINUTES) || 
 /** While any failure persists, retry hourly (never slower than the cadence). */
 const FAILURE_RETRY_MS = Math.min(60 * 60_000, CHECK_INTERVAL_MS)
 /** First check shortly after startup, once Bee has had time to come up. */
+/** After a pass that could not check anything (Bee not ready): soon, so a drive near its end is not left for hours. */
+const SKIPPED_RETRY_MS = Math.min(5 * 60_000, CHECK_INTERVAL_MS)
 const INITIAL_DELAY_MS = 3 * 60_000
 
 const SECONDS_PER_BLOCK = 5 // Gnosis
@@ -191,14 +193,43 @@ export function formatXbzz(totalPlur: bigint): string {
 const inFlight = new Set<string>()
 
 /**
+ * How a pass ended. `skipped`: nothing could be checked (Bee not answering,
+ * its chain view behind, wallet unreadable) — no drive was looked at, so the
+ * next pass must come soon, not in six hours.
+ */
+export type ExtendPassResult = 'ok' | 'failures' | 'skipped'
+
+/** When the next pass runs after one that ended this way. */
+export function nextCheckDelay(result: ExtendPassResult): number {
+  if (result === 'skipped') return SKIPPED_RETRY_MS
+
+  return result === 'failures' ? FAILURE_RETRY_MS : CHECK_INTERVAL_MS
+}
+
+/**
  * One pass over all enabled drives. Returns true when any failure is
- * outstanding (the scheduler switches to hourly retries).
+ * outstanding.
  */
 export async function runExtendCheck(beeFetch: BeeFetch = realBeeFetch): Promise<boolean> {
+  return (await runExtendPass(beeFetch)) === 'failures' || getAutoExtendFailures().length > 0
+}
+
+// A skipped pass is logged once, not every few minutes while Bee stays off.
+let skipLogged = false
+
+function skipped(reason: string): ExtendPassResult {
+  if (!skipLogged) logger.info(`auto-extend: ${reason} — skipping, checking again in a few minutes`)
+  skipLogged = true
+
+  return 'skipped'
+}
+
+/** One pass over all enabled drives, with how it ended (for the scheduler). */
+export async function runExtendPass(beeFetch: BeeFetch = realBeeFetch): Promise<ExtendPassResult> {
   const settings = getAutoExtendSettings()
   const enabled = Object.entries(settings).filter(([, e]) => e.enabled)
 
-  if (enabled.length === 0) return false
+  if (enabled.length === 0) return 'ok'
 
   // Never act on a lagging chain view — TTLs and prices would be stale, and
   // a 404 from the batchstore could be sync-incompleteness, not expiry.
@@ -216,15 +247,11 @@ export async function runExtendCheck(beeFetch: BeeFetch = realBeeFetch): Promise
       chain.chainTip - chain.block >= TRUSTED_CHAIN_LAG_BLOCKS ||
       !chain.currentPrice
     ) {
-      logger.info('auto-extend: chain view lagging or incomplete — skipping this pass')
-
-      return getAutoExtendFailures().length > 0
+      return skipped('chain view lagging or incomplete')
     }
     currentPrice = chain.currentPrice
   } catch (error) {
-    logger.info(`auto-extend: Bee unavailable (${error}) — skipping this pass`)
-
-    return getAutoExtendFailures().length > 0
+    return skipped(`Bee unavailable (${error})`)
   }
 
   let bzzBalance: bigint
@@ -235,10 +262,9 @@ export async function runExtendCheck(beeFetch: BeeFetch = realBeeFetch): Promise
     if (!walletRes.ok) throw new Error(`wallet ${walletRes.status}`)
     bzzBalance = BigInt(((await walletRes.json()) as { bzzBalance: string }).bzzBalance)
   } catch (error) {
-    logger.info(`auto-extend: wallet unreadable (${error}) — skipping this pass`)
-
-    return getAutoExtendFailures().length > 0
+    return skipped(`wallet unreadable (${error})`)
   }
+  skipLogged = false
 
   // Drive names for notification copy — Bee's stamp list carries the labels
   // for every locally-issued batch (both drive types). Best-effort.
@@ -279,7 +305,7 @@ export async function runExtendCheck(beeFetch: BeeFetch = realBeeFetch): Promise
     }
   }
 
-  return getAutoExtendFailures().length > 0
+  return getAutoExtendFailures().length > 0 ? 'failures' : 'ok'
 }
 
 /**
@@ -624,14 +650,14 @@ let timer: ReturnType<typeof setTimeout> | null = null
 export function startExtendMonitor(): void {
   const schedule = (delayMs: number) => {
     timer = setTimeout(async () => {
-      let hasFailures = false
+      let result: ExtendPassResult = 'ok'
 
       try {
-        hasFailures = await runExtendCheck()
+        result = await runExtendPass()
       } catch (error) {
         logger.error(`auto-extend check crashed: ${error}`)
       }
-      schedule(hasFailures ? FAILURE_RETRY_MS : CHECK_INTERVAL_MS)
+      schedule(nextCheckDelay(result))
     }, delayMs)
   }
 

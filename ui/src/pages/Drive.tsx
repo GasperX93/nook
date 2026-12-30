@@ -2567,12 +2567,15 @@ function sharedDriveSize(drive: import('../hooks/useSharedDrives').SharedDrive):
 
 function SharedDriveCard({
   drive,
+  focusKey,
   onRemove,
   onRefresh,
   fileSort,
   onPickFileSort,
 }: {
   drive: import('../hooks/useSharedDrives').SharedDrive
+  /** Set when a link asked for this drive: open it and bring it into view. Changes on every such click. */
+  focusKey?: string
   onRemove: () => void
   onRefresh?: () => void
   /** Order of the files of an opened drive (one choice for all shared drives). */
@@ -2580,6 +2583,16 @@ function SharedDriveCard({
   onPickFileSort: (column: FileSortKey) => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const cardRef = useRef<HTMLDivElement>(null)
+
+  // Asked for by a link ("Open" on a message, a bell notice). Also runs when
+  // this card first appears, so a drive whose data arrives a moment after the
+  // page still opens.
+  useEffect(() => {
+    if (!focusKey) return
+    setExpanded(true)
+    cardRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [focusKey])
   const [editingName, setEditingName] = useState(false)
   const [nameInput, setNameInput] = useState('')
   const [editingFrom, setEditingFrom] = useState(false)
@@ -2727,7 +2740,7 @@ function SharedDriveCard({
   }
 
   return (
-    <div className="border-b" style={{ borderColor: 'rgb(var(--border))' }}>
+    <div ref={cardRef} className="border-b" style={{ borderColor: 'rgb(var(--border))' }}>
       <div
         className={`${ROW_GRID} h-[46px] hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer`}
         style={{ gridTemplateColumns: columns.template }}
@@ -2907,7 +2920,7 @@ function SharedDriveCard({
         </p>
       )}
 
-      {expanded && drive.files && (
+      {expanded && drive.files && drive.files.length > 0 && (
         <div className="border-t py-2 px-6" style={{ borderColor: 'rgb(var(--border))' }}>
           <div className="flex items-center gap-3 px-2 h-7">
             <span className="w-3 shrink-0" aria-hidden="true" />
@@ -3122,6 +3135,8 @@ export default function Drive() {
     driveId && republishState?.driveId === driveId ? republishState.text : null
   const [showAddSharedModal, setShowAddSharedModal] = useState(false)
   const [driveTab, setDriveTab] = useState<'mine' | 'shared'>('mine')
+  // The shared drive a link asked for (/drive?tab=shared&shared=<id>); `key` makes a repeated click count again.
+  const [focusShared, setFocusShared] = useState<{ id: string; key: string } | null>(null)
   const [addingFile, setAddingFile] = useState(false)
   // Whether a drive is encrypted comes from the app's drive data: until it's
   // loaded, this browser may not know — an upload then would go unencrypted.
@@ -3179,6 +3194,10 @@ export default function Drive() {
       setActiveDriveId(null)
       setDriveTab('shared')
     }
+    // …and on the one drive the message is about, opened and in view.
+    const sharedId = params.get('shared')
+
+    setFocusShared(sharedId ? { id: sharedId, key: location.key } : null)
     // eslint-disable-next-line
   }, [location.key])
 
@@ -3508,6 +3527,7 @@ export default function Drive() {
                 <SharedDriveCard
                   key={drive.id}
                   drive={drive}
+                  focusKey={focusShared?.id === drive.id ? focusShared.key : undefined}
                   onRemove={() => sharedDrives.remove(drive.id)}
                   onRefresh={() => sharedDrives.reload()}
                   fileSort={sharedFileSort}

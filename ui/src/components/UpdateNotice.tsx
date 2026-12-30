@@ -1,6 +1,6 @@
 import { Download, RefreshCw } from 'lucide-react'
 
-import { useAppUpdate } from '../hooks/useAppUpdate'
+import { NOT_BACK_HINT, useAppUpdate } from '../hooks/useAppUpdate'
 import { useSidebar } from './ui/sidebar'
 
 const ORANGE = '#f76808'
@@ -14,27 +14,30 @@ const ORANGE = '#f76808'
  */
 export default function UpdateNotice() {
   const { expanded } = useSidebar()
-  const { info, available, canInstall, stuck, reopen, busy, update } = useAppUpdate()
+  const { info, available, canInstall, stuck, reopen, busy, notBack, update } = useAppUpdate()
 
   if (!info || !available || (!canInstall && !reopen && !info.url)) return null
 
   const label = info.latest ? `Nook ${info.latest} is available` : 'A new Nook is available'
   let action = 'Download →'
 
-  if (busy) action = 'Updating…'
+  if (notBack) action = 'Open Nook again from Applications'
+  else if (busy) action = 'Updating…'
   else if (canInstall) action = 'Update'
   else if (reopen) action = 'Quit and reopen Nook to finish'
-  const title = busy
-    ? 'Nook restarts in a moment, then this page reloads.'
-    : !expanded
-      ? `${label} — ${canInstall ? 'update' : 'download'}`
-      : `${stuck ? 'The download seems stuck. Quit and reopen Nook to try again, or download it here. ' : ''}You're on ${info.current}`
+  const title = notBack
+    ? NOT_BACK_HINT
+    : busy
+      ? 'Nook restarts in a moment, then this page reloads.'
+      : !expanded
+        ? `${label} — ${canInstall ? 'update' : 'download'}`
+        : `${stuck ? 'The download seems stuck. Quit and reopen Nook to try again, or download it here. ' : ''}You're on ${info.current}`
   const className = `flex items-center gap-2 rounded-lg text-left transition-colors hover:bg-white/5 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30 disabled:cursor-default ${
     expanded ? 'w-full px-2.5 py-2' : 'h-10 w-10 mx-auto justify-center relative'
   }`
   const content = (
     <>
-      {busy ? (
+      {busy && !notBack ? (
         <RefreshCw size={expanded ? 12 : 16} className="shrink-0 animate-spin" style={{ color: ORANGE }} />
       ) : (
         <Download size={expanded ? 12 : 16} className="shrink-0" style={{ color: ORANGE }} />

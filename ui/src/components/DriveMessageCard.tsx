@@ -18,7 +18,8 @@ interface Props {
   time: string
   /** The share link, plus the drive's name when the message carries it (R6-5). */
   onAdd: (link: string, driveName?: string) => void
-  onOpen: () => void
+  /** Open the shared drive this message is about (its share link tells which). */
+  onOpen: (link?: string) => void
   status?: ReactNode
 }
 
@@ -72,7 +73,7 @@ export default function DriveMessageCard({ m, counterpartName, time, onAdd, onOp
     // after a reinstall the list is empty, and Open landed on nothing.
     if (!isSent) {
       action = haveIt ? (
-        <Button onClick={onOpen} size="sm" variant="outline" className="w-full">
+        <Button onClick={() => onOpen(m.driveShareLink)} size="sm" variant="outline" className="w-full">
           Open
         </Button>
       ) : (
@@ -86,7 +87,7 @@ export default function DriveMessageCard({ m, counterpartName, time, onAdd, onOp
 
     if (!isSent) {
       action = haveIt ? (
-        <Button onClick={onOpen} size="sm" variant="outline" className="w-full">
+        <Button onClick={() => onOpen(m.driveShareLink)} size="sm" variant="outline" className="w-full">
           Open
         </Button>
       ) : (

@@ -1,4 +1,4 @@
-import { nsKey } from './active-identity'
+import { getActiveIdentity, nsKey } from './active-identity'
 import { contactDataChanged } from './backup-signal'
 import { clearInviteAccepted, clearInviteSent } from './contact-state'
 import type { NookContact } from './types'
@@ -48,6 +48,9 @@ export function saveContacts(contacts: NookContact[]): void {
 /** Add a contact. Throws if a contact with the same id already exists. */
 export function addContact(contacts: NookContact[], next: NookContact): NookContact[] {
   const id = next.id.toLowerCase()
+
+  // Whatever the route: never a contact (and so never an invitation) to yourself.
+  if (id === getActiveIdentity()?.toLowerCase()) throw new Error('This is your own Nook address.')
   const exists = contacts.some(c => c.id.toLowerCase() === id)
 
   if (exists) {

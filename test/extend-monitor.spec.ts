@@ -22,8 +22,10 @@ import {
   getAutoExtendFailures,
   getAutoExtendSettings,
   leadSeconds,
+  nextCheckDelay,
   pendingChargeLanded,
   runExtendCheck,
+  runExtendPass,
   setAutoExtendSetting,
   shouldExtend,
   THRESHOLD_SECONDS,
@@ -131,6 +133,49 @@ describe('settings store', () => {
 
     expect(() => setAutoExtendSetting('nope', true, 3)).toThrow(/Invalid batch/)
     expect(() => setAutoExtendSetting(BATCH, true, 0)).toThrow(/Invalid duration/)
+  })
+})
+
+describe('how a pass ended (what the scheduler waits on)', () => {
+  it('Bee not ready → skipped, and the next pass comes in minutes', async () => {
+    setAutoExtendSetting(BATCH, true, 3)
+
+    expect(await runExtendPass(makeBee({ ttl: 5 * DAY, lag: 500 }).fetch)).toBe('skipped')
+    expect(
+      await runExtendPass(async () => {
+        throw new Error('ECONNREFUSED')
+      }),
+    ).toBe('skipped')
+    expect(nextCheckDelay('skipped')).toBeLessThanOrEqual(5 * 60_000)
+  })
+
+  it('skipped stays skipped with an older failure on record', async () => {
+    setAutoExtendSetting(BATCH, true, 3)
+    await runExtendCheck(makeBee({ ttl: 5 * DAY, bzz: '1' }).fetch)
+
+    expect(await runExtendPass(makeBee({ ttl: 5 * DAY, lag: 500 }).fetch)).toBe('skipped')
+  })
+
+  it('checked: ok or failures, each with its own wait', async () => {
+    setAutoExtendSetting(BATCH, true, 3)
+
+    expect(await runExtendPass(makeBee({ ttl: 90 * DAY }).fetch)).toBe('ok')
+    expect(await runExtendPass(makeBee({ ttl: 5 * DAY, bzz: '1' }).fetch)).toBe('failures')
+    expect(nextCheckDelay('failures')).toBeLessThanOrEqual(60 * 60_000)
+    expect(nextCheckDelay('ok')).toBeGreaterThanOrEqual(nextCheckDelay('failures'))
+    expect(nextCheckDelay('failures')).toBeGreaterThan(nextCheckDelay('skipped'))
+  })
+
+  it('no drive with auto-extend on → ok, Bee is not asked', async () => {
+    let asked = 0
+
+    expect(
+      await runExtendPass(async () => {
+        asked++
+        throw new Error('not reached')
+      }),
+    ).toBe('ok')
+    expect(asked).toBe(0)
   })
 })
 
