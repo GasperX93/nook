@@ -383,7 +383,7 @@ function FileRow({
       </div>
 
       {/* Name — folders are browseable, link them like classic rows */}
-      <div className="flex items-center gap-2 flex-1 min-w-0">
+      <div className="flex items-center gap-2 flex-1 min-w-[7rem]">
         {file.kind === 'manifest' && !encrypted ? (
           <a
             href={openUrl}
@@ -410,8 +410,11 @@ function FileRow({
       {/* While a download runs this area shows prominent progress
           (finding #7 — a % between action icons was nearly invisible). */}
       {downloadPct !== null ? (
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="h-1 rounded-full overflow-hidden w-24" style={{ backgroundColor: 'rgb(var(--border))' }}>
+        <div className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden">
+          <div
+            className="h-1 rounded-full overflow-hidden w-24 shrink min-w-0"
+            style={{ backgroundColor: 'rgb(var(--border))' }}
+          >
             <div
               className="h-full rounded-full transition-all"
               style={{ width: `${Math.max(downloadPct, 2)}%`, backgroundColor: 'rgb(var(--accent))' }}

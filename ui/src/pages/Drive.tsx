@@ -1459,7 +1459,7 @@ function RecordRow({
       </div>
 
       {/* Name + feed badge */}
-      <div className="flex items-center gap-2 flex-1 min-w-0">
+      <div className="flex items-center gap-2 flex-1 min-w-[7rem]">
         {(record.type === 'folder' || record.type === 'website') && !isEnc ? (
           <a
             href={swarmContentUrl(linkHash)}
@@ -1510,8 +1510,11 @@ function RecordRow({
           prominent download progress: a % squeezed between action icons was
           nearly invisible (finding #7). */}
       {downloadPct !== null ? (
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-24 h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'rgb(var(--border))' }}>
+        <div className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden">
+          <div
+            className="w-24 shrink min-w-0 h-1 rounded-full overflow-hidden"
+            style={{ backgroundColor: 'rgb(var(--border))' }}
+          >
             <div
               className="h-full rounded-full transition-all"
               style={{ width: `${Math.max(downloadPct, 2)}%`, backgroundColor: 'rgb(var(--accent))' }}
@@ -1528,7 +1531,10 @@ function RecordRow({
       ) : downloadErrors[record.id] ? (
         // Failed download (R3b-1b): inline, in the same status column, with a
         // retry — the reason is on hover so the row keeps its layout.
-        <div className="flex items-center justify-end gap-2 shrink-0 w-[12.5rem]" title={downloadErrors[record.id]}>
+        <div
+          className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden w-[12.5rem]"
+          title={downloadErrors[record.id]}
+        >
           <span
             className="text-[10px] uppercase tracking-widest font-semibold whitespace-nowrap"
             style={{ color: '#ef4444' }}
@@ -1546,8 +1552,11 @@ function RecordRow({
       ) : updating || record.pendingTagUid !== undefined ? (
         // Still spreading to the network (#23) — same prominent treatment as
         // downloads, driven by the tracker entry this record's tag feeds.
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-24 h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'rgb(var(--border))' }}>
+        <div className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden">
+          <div
+            className="w-24 shrink min-w-0 h-1 rounded-full overflow-hidden"
+            style={{ backgroundColor: 'rgb(var(--border))' }}
+          >
             <div
               className="h-full rounded-full transition-all"
               style={{
@@ -1928,15 +1937,18 @@ function PendingUploadRow({
           <File size={12} style={{ color: 'rgb(var(--fg-muted))' }} />
         )}
       </div>
-      <span className="flex-1 min-w-0 text-xs font-medium truncate">{transfer.name}</span>
+      <span className="flex-1 min-w-[7rem] text-xs font-medium truncate">{transfer.name}</span>
       <span
         className="text-xs shrink-0 hidden sm:block w-[4.5rem] text-right whitespace-nowrap tabular-nums"
         style={{ color: 'rgb(var(--fg-muted))' }}
       >
         {transfer.bytes !== undefined ? formatBytes(transfer.bytes) : ''}
       </span>
-      <div className="flex items-center gap-2 shrink-0">
-        <div className="w-24 h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'rgb(var(--border))' }}>
+      <div className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden">
+        <div
+          className="w-24 shrink min-w-0 h-1 rounded-full overflow-hidden"
+          style={{ backgroundColor: 'rgb(var(--border))' }}
+        >
           <div
             className="h-full rounded-full transition-all"
             style={{
