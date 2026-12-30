@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.7.9](https://github.com/GasperX93/nook/releases/tag/v0.7.9) (2026-12-30)
+
+New to Nook? Read the [user guide](https://nook-drive.eth.limo/docs.html) and [how Nook works](https://nook-drive.eth.limo/how-it-works.html) on the Nook website — [nook-drive.eth.limo](https://nook-drive.eth.limo).
+
+### Drive page
+* **One line per drive** — the drive list is now a compact table: name, used space, items, last upload and days left. More drives fit on the screen.
+* **Sort by any column** — click a column name to sort, click again to reverse. Nook remembers your choice.
+* **Drive options inside a drive** — Extend drive, Auto-extend, Share and Rename are now also in the three-dot menu when a drive is open, next to its days left and used space.
+* **Sortable file list** — files inside a drive sort by name, size or upload date, and each file shows when it was uploaded.
+* **Shared with me** — the same compact list, with who shared each drive and when you added it.
+* **Narrow windows** — the name of a drive or file always stays readable; other columns give way first.
+
+### Extending drives and withdrawing
+* **Extend drive is safer** — the payment is recorded before anything else happens. If the network gives no clear answer, Nook says the extension may still go through and does not let you pay twice.
+* **Auto-extend never pays twice** — after a payment with no clear answer, Nook waits before trying again.
+* **Exact withdraw amounts** — the amount you type is the amount that arrives. "Max" for xDAI holds back the fee and works.
+* **Clear message for an address that cannot receive xDAI** — nothing is sent.
+* **"Extending…"** — after you pay for more time, the drive says so until the new days show.
+
+### Wallet activity and notices
+* **Activity without the block explorer** — when the explorer does not answer, Nook reads your xBZZ movements of about the last 30 days from the chain.
+* **Notices show at once** in the bell.
+* **Bandwidth deposit** — the notice appears once the payment is confirmed.
+
+### Fixes
+* **Stopping and restarting the node** — Nook waits until the node has really stopped before starting it again.
+* **Deletable drives** — a deletable drive can no longer be shown and used as a normal one while the page is loading. Folder and file names are checked on upload.
+* **Shared drive message** — "Open" takes you to that drive.
+* **Renaming a shared drive** shows at once.
+* **Your own Nook address** can't be added as a contact.
+* **Update** — if Nook does not come back after an update, the dashboard tells you to open it again.
+* **macOS** — Nook no longer shows in the Dock for a moment at start.
+* **Auto-extend check** — when the node is not ready at start, the check is repeated after a few minutes, not after hours.
+
+### Under the hood
+* **The dashboard key is out of the address bar** — it is kept for the open tab only and no longer written to the log file.
+* **Input checks** on the routes that write, send or sign.
+* **The status answer** no longer contains the node password.
+
 ## [0.7.8](https://github.com/GasperX93/nook/releases/tag/v0.7.8) (2026-12-20)
 
 New to Nook? Read the [user guide](https://nook-drive.eth.limo/docs.html) and [how Nook works](https://nook-drive.eth.limo/how-it-works.html) on the Nook website — [nook-drive.eth.limo](https://nook-drive.eth.limo).
