@@ -13,8 +13,8 @@ New to Nook? Read the [user guide](https://nook-drive.eth.limo/docs.html) and [h
 * **Narrow windows** — the name of a drive or file always stays readable; other columns give way first.
 
 ### Extending drives and withdrawing
-* **Extend drive is safer** — the payment is recorded before anything else happens. If the network gives no clear answer, Nook says the extension may still go through and does not let you pay twice.
-* **Auto-extend never pays twice** — after a payment with no clear answer, Nook waits before trying again.
+* **Extend drive handles a slow network** — if the network gives no clear answer, Nook tells you the extension may still go through and shows it once it arrives. There is nothing to press again.
+* **Auto-extend waits for an answer** — after a payment with no clear answer, Nook waits before it tries again.
 * **Exact withdraw amounts** — the amount you type is the amount that arrives. "Max" for xDAI holds back the fee and works.
 * **Clear message for an address that cannot receive xDAI** — nothing is sent.
 * **"Extending…"** — after you pay for more time, the drive says so until the new days show.
