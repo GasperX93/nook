@@ -2683,13 +2683,16 @@ function SharedDriveCard({
     fileSort,
   )
 
-  function saveToLocalStorage(partial: Record<string, string>) {
-    const drives: import('../hooks/useSharedDrives').SharedDrive[] = JSON.parse(
-      localStorage.getItem('nook-shared-drives') ?? '[]',
-    )
-    const updated = drives.map(d => (d.id === drive.id ? { ...d, ...partial } : d))
-    localStorage.setItem('nook-shared-drives', JSON.stringify(updated))
-    sendDriveOps([{ kind: 'shared', op: 'patch', id: drive.id, changes: { ...partial } }])
+  /**
+   * A typed name (the drive's, or who it is from). Saved through persistDrive
+   * so the list re-reads it: the row shows the new value and takes its new
+   * place in the order at once. Empty or unchanged: nothing is written.
+   */
+  function saveText(field: 'name' | 'fromLabel', typed: string) {
+    const value = typed.trim()
+
+    if (!value || value === (drive[field] ?? '')) return
+    persistDrive({ [field]: value })
   }
 
   async function downloadFile(ref: string, _fileHistoryRef: string, fileName: string, row: number) {
@@ -2733,11 +2736,11 @@ function SharedDriveCard({
         {/* Name and marks */}
         <div className="flex items-center gap-3 min-w-0">
           {drive.files?.length ? (
-            <span style={{ color: 'rgb(var(--fg-muted))' }}>
+            <span className="shrink-0" style={{ color: 'rgb(var(--fg-muted))' }} aria-hidden="true">
               {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </span>
           ) : (
-            <span className="w-[13px]" />
+            <span className="w-[13px] shrink-0" />
           )}
           <Users size={14} className="shrink-0" style={{ color: 'rgb(var(--accent))' }} />
 
@@ -2748,12 +2751,12 @@ function SharedDriveCard({
               value={nameInput}
               onChange={e => setNameInput(e.target.value)}
               onBlur={() => {
-                if (nameInput.trim()) saveToLocalStorage({ name: nameInput.trim() })
+                saveText('name', nameInput)
                 setEditingName(false)
               }}
               onKeyDown={e => {
                 if (e.key === 'Enter' && nameInput.trim()) {
-                  saveToLocalStorage({ name: nameInput.trim() })
+                  saveText('name', nameInput)
                   setEditingName(false)
                 }
 
@@ -2765,10 +2768,12 @@ function SharedDriveCard({
             />
           ) : (
             <span className="text-sm font-medium truncate flex-1 group/name flex items-center gap-1 min-w-0">
-              <span className="truncate">{drive.name}</span>
+              <span className="truncate" title={drive.name}>
+                {drive.name}
+              </span>
               {drive.revokedAt && (
                 <span
-                  className="ml-1 text-[10px] font-sans font-medium px-1.5 py-0.5 rounded whitespace-nowrap"
+                  className="ml-1 text-[10px] font-sans font-medium px-1.5 py-0.5 rounded whitespace-nowrap shrink-[1000] min-w-0 overflow-hidden"
                   title="The owner removed your access. Files you could already open may still open (they were shared before the change). If you're re-invited, press refresh."
                   style={{ backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }}
                 >
@@ -2781,8 +2786,9 @@ function SharedDriveCard({
                   setNameInput(drive.name)
                   setEditingName(true)
                 }}
-                className="opacity-0 group-hover/name:opacity-100 transition-opacity shrink-0"
+                className="opacity-0 group-hover/name:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
                 style={{ color: 'rgb(var(--fg-muted))' }}
+                aria-label={`Rename ${drive.name}`}
               >
                 <Pencil size={10} />
               </button>
@@ -2810,12 +2816,12 @@ function SharedDriveCard({
                 value={fromInput}
                 onChange={e => setFromInput(e.target.value)}
                 onBlur={() => {
-                  if (fromInput.trim()) saveToLocalStorage({ fromLabel: fromInput.trim() })
+                  saveText('fromLabel', fromInput)
                   setEditingFrom(false)
                 }}
                 onKeyDown={e => {
                   if (e.key === 'Enter' && fromInput.trim()) {
-                    saveToLocalStorage({ fromLabel: fromInput.trim() })
+                    saveText('fromLabel', fromInput)
                     setEditingFrom(false)
                   }
 
