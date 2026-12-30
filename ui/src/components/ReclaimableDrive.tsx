@@ -8,8 +8,6 @@ import {
   FolderOpen,
   FolderPlus,
   Lock,
-  MoreVertical,
-  Pencil,
   Recycle,
   RefreshCw,
   Trash2,
@@ -27,6 +25,19 @@ import { friendlyError } from '../lib/friendly-error'
 import { formatBytes } from '../lib/format-bytes'
 import { savingLabel } from '../lib/transfer-labels'
 import { useAddingTime } from '../hooks/useAddingTime'
+import DriveRow, {
+  AutoExtendPill,
+  DaysPill,
+  fileActionsWidth,
+  FileListHeader,
+  InlineRename,
+  UploadedCell,
+  type AutoExtendMark,
+  type DaysMark,
+  type DriveRowView,
+} from './DriveRow'
+import DriveActionsMenu from './DriveActionsMenu'
+import { lastUploadOf, sortFiles, type FileSortKey, type SortChoice } from '../lib/list-sort'
 import FolderCard from './FolderCard'
 import PropagationVisual from './PropagationVisual'
 
@@ -69,52 +80,18 @@ function usageOf(drive: ReclaimableDrive): { usedBytes: number; capacityBytes: n
 
 // ─── Drive card (root list row) ───────────────────────────────────────────────
 
-export function ReclaimableDriveCard({
-  drive,
-  stamp,
-  customName,
-  autoExtendOn,
-  autoExtendMonths,
-  autoExtendUpcoming,
-  autoExtendFailed,
-  autoExtendFailedReason,
-  onAutoExtend,
-  onOpen,
-  onExtend,
-  onRename,
-}: {
-  drive: ReclaimableDrive
-  stamp?: Stamp
-  customName?: string
-  /** Auto-extend enabled (#129) — shows the card badge. */
-  autoExtendOn?: boolean
-  /** Configured duration in months — for the badge tooltip. */
-  autoExtendMonths?: number
-  /** In the advance-notice window (#138) — badge turns amber. */
-  autoExtendUpcoming?: boolean
-  /** Last automatic extension failed (#138) — badge turns red. */
-  autoExtendFailed?: boolean
-  /** Why it failed — shown in the badge tooltip, self-contained. */
-  autoExtendFailedReason?: string
-  /** Open the auto-extend dialog (#129). */
-  onAutoExtend?: () => void
-  onOpen: () => void
-  onExtend: () => void
-  onRename: (name: string) => void
-}) {
-  const [kebabOpen, setKebabOpen] = useState(false)
-  const [renaming, setRenaming] = useState(false)
-  const [renameInput, setRenameInput] = useState('')
-  const kebabRef = useRef<HTMLDivElement>(null)
+/**
+ * What a deletable drive shows about its space and its days left — the same
+ * on the drive list and in the header inside the drive.
+ */
+export function useReclaimableStatus(drive: ReclaimableDrive, stamp?: Stamp) {
   const { usedBytes, capacityBytes, pct } = usageOf(drive)
-  const name = customName || drive.label || `${drive.batchId.slice(0, 8)}…`
   const expired = drive.expired === true
   // TTL from Bee's stamp list when it carries the batch, else the server's
   // on-chain check (#106) — Bee's list drops batches it didn't issue locally.
   const ttlSeconds = stamp?.usable ? stamp.batchTTL : (drive.batchTTL ?? null)
   const ttlDays = ttlSeconds !== null ? ttlSeconds / 86400 : 0
   const addingTime = useAddingTime(drive.batchId, ttlSeconds)
-  const isCriticalTtl = !addingTime && ttlSeconds !== null && ttlDays > 0 && ttlDays <= 7
   // The advertised capacity is deliberately conservative (overbuy margin), so
   // exceeding it is fine — the drive only truly fills when its most-utilized
   // bucket runs out of slots. "Full" signals key on the bucket, not the label.
@@ -123,263 +100,95 @@ export function ReclaimableDriveCard({
     drive.usage && drive.usage.slotsPerBucket > 0 ? drive.usage.mostUtilizedCount / drive.usage.slotsPerBucket : 0
   const nearlyFull = bucketFill >= 0.85
   const needsExtend = Boolean(stamp?.usable) && !expired && ((ttlDays > 0 && ttlDays <= 30) || nearlyFull)
+  const usage: DriveRowView['usage'] = expired
+    ? {
+        pct,
+        barColor: 'rgb(var(--fg-muted))',
+        textColor: '#ef4444',
+        text: 'Expired',
+        title: 'Expired — files are no longer stored on the network',
+        barTitle: "Exact usage from this drive's storage ledger",
+      }
+    : {
+        pct,
+        barColor: nearlyFull ? '#ef4444' : overAdvertised ? '#f59e0b' : 'rgb(var(--fg))',
+        textColor: nearlyFull ? '#ef4444' : overAdvertised ? '#f59e0b' : 'rgb(var(--fg-muted))',
+        text:
+          usedBytes > 0 ? `${formatBytes(usedBytes)} of ${driveSizeLabel(drive.depth)}` : driveSizeLabel(drive.depth),
+        title: overAdvertised
+          ? 'Drives include reserve space — uploads keep working past the advertised size'
+          : undefined,
+        barTitle: "Exact usage from this drive's storage ledger",
+      }
+  const days: DaysMark | null =
+    !expired && ttlSeconds !== null
+      ? {
+          text: addingTime ? 'Extending…' : ttlToDays(ttlSeconds),
+          critical: !addingTime && ttlDays > 0 && ttlDays <= 7,
+          underline: needsExtend && !addingTime,
+          title: addingTime ? 'Paid. The new time shows here in a moment.' : 'Extend drive — add space or time',
+        }
+      : null
 
-  // Close kebab on outside click (same pattern as DriveCard)
-  useEffect(() => {
-    if (!kebabOpen) return
-    const handler = (e: MouseEvent) => {
-      if (kebabRef.current && !kebabRef.current.contains(e.target as Node)) setKebabOpen(false)
-    }
-    document.addEventListener('mousedown', handler)
+  return { usage, days, expired, ttlSeconds }
+}
 
-    return () => document.removeEventListener('mousedown', handler)
-  }, [kebabOpen])
+/** When a deletable drive last got a file; a file without a date of its own counts as the drive's own date. */
+export function reclaimableLastUpload(drive: ReclaimableDrive): number | null {
+  const created = Date.parse(drive.createdAt)
 
-  function commitRename() {
-    const val = renameInput.trim()
+  return lastUploadOf(
+    drive.files.map(file => file.uploadDate),
+    Number.isFinite(created) ? created : undefined,
+  )
+}
 
-    if (val) onRename(val)
-    setRenaming(false)
+/** A deletable drive on the drive list: fills the shared row from the drive's own ledger. */
+export function ReclaimableDriveCard({
+  drive,
+  stamp,
+  customName,
+  autoExtend,
+  onAutoExtend,
+  onOpen,
+  onExtend,
+  onRename,
+}: {
+  drive: ReclaimableDrive
+  stamp?: Stamp
+  customName?: string
+  /** Automatic extension of this drive (#129, #138), or null when it is off. */
+  autoExtend: AutoExtendMark | null
+  /** Open the auto-extend dialog (#129). */
+  onAutoExtend?: () => void
+  onOpen: () => void
+  onExtend: () => void
+  onRename: (name: string) => void
+}) {
+  const { usage, days } = useReclaimableStatus(drive, stamp)
+  const fileCount = drive.files.length
+  const folderCount = drive.folders.length
+  const total = fileCount + folderCount
+  const view: DriveRowView = {
+    name: customName || drive.label || `${drive.batchId.slice(0, 8)}…`,
+    hasName: true,
+    // Private: no sharing on deletable drives yet.
+    encrypted: drive.encrypted ? {} : undefined,
+    deletable: true,
+    confirming: Boolean(stamp && !stamp.usable),
+    autoExtend,
+    usage,
+    items: {
+      text: total === 1 ? '1 item' : `${total} items`,
+      title:
+        (folderCount > 0 ? `${folderCount} folder${folderCount !== 1 ? 's' : ''}, ` : '') +
+        `${fileCount} file${fileCount !== 1 ? 's' : ''}`,
+    },
+    lastUpload: reclaimableLastUpload(drive),
+    days,
   }
 
-  return (
-    <div className="border-b" style={{ borderColor: 'rgb(var(--border))' }}>
-      <div className="px-4 py-3 hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer" onClick={onOpen}>
-        {/* Top line: name + pills + actions */}
-        <div className="flex items-center gap-2">
-          {renaming ? (
-            <input
-              autoFocus
-              value={renameInput}
-              onChange={e => setRenameInput(e.target.value)}
-              onBlur={commitRename}
-              onKeyDown={e => {
-                if (e.key === 'Enter') commitRename()
-
-                if (e.key === 'Escape') setRenaming(false)
-              }}
-              onClick={e => e.stopPropagation()}
-              placeholder="Name this drive…"
-              className="text-lg font-medium bg-transparent border-b outline-none flex-1 min-w-0"
-              style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
-            />
-          ) : (
-            <span className="inline-flex items-center gap-1.5 min-w-0 group/drivename">
-              <span className="text-lg font-medium truncate min-w-0">{name}</span>
-              <button
-                onClick={e => {
-                  e.stopPropagation()
-                  setRenameInput(name)
-                  setRenaming(true)
-                }}
-                className="opacity-0 group-hover/drivename:opacity-100 transition-opacity shrink-0"
-                style={{ color: 'rgb(var(--fg-muted))' }}
-                aria-label={`Rename ${name}`}
-              >
-                <Pencil size={13} />
-              </button>
-            </span>
-          )}
-
-          {/* Encrypted pill (private, no sharing on reclaimable drives yet) */}
-          {drive.encrypted && (
-            <span
-              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium shrink-0"
-              style={{ backgroundColor: 'rgba(96,165,250,0.12)', color: '#60a5fa' }}
-            >
-              <Lock size={12} />
-              Encrypted
-            </span>
-          )}
-
-          {/* Reclaimable pill */}
-          <span
-            className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium shrink-0"
-            style={{ backgroundColor: 'rgba(74,222,128,0.1)', color: '#4ade80' }}
-            title="Deleting files on this drive frees their space for new uploads"
-          >
-            <Recycle size={11} />
-            Deletable · Beta
-          </span>
-
-          {/* Expired pill (#106) — the batch is gone on-chain */}
-          {expired && (
-            <span
-              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold shrink-0"
-              style={{ backgroundColor: 'rgba(239,68,68,0.1)', color: '#ef4444' }}
-              title="This drive's storage period ran out — its files are no longer stored on the network"
-            >
-              <Clock size={11} />
-              Expired
-            </span>
-          )}
-
-          {/* Auto-extend badge (#129) — an active spending policy is card-level
-              state; click-through manages or cancels it */}
-          {autoExtendOn && (
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                onAutoExtend?.()
-              }}
-              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium shrink-0 transition-colors hover:bg-white/10"
-              style={
-                autoExtendFailed
-                  ? { backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }
-                  : autoExtendUpcoming
-                    ? { backgroundColor: 'rgba(245,158,11,0.12)', color: '#f59e0b' }
-                    : { backgroundColor: 'rgba(74,222,128,0.1)', color: '#4ade80' }
-              }
-              title={
-                autoExtendFailed
-                  ? `Couldn't extend automatically${autoExtendFailedReason ? `: ${autoExtendFailedReason}` : ''} — click to change it, or add xBZZ`
-                  : autoExtendUpcoming
-                    ? 'Automatic extension coming up in the next days — click for details or to turn it off'
-                    : `Extends automatically${autoExtendMonths ? ` by ${autoExtendMonths} month${autoExtendMonths === 1 ? '' : 's'}` : ''} when under 10 days remain — click to change or turn off`
-              }
-            >
-              <RefreshCw size={11} />
-              auto-extend
-            </button>
-          )}
-
-          {/* Confirming pill */}
-          {stamp && !stamp.usable && (
-            <span
-              className="text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-widest animate-pulse shrink-0"
-              style={{ backgroundColor: 'rgba(247,104,8,0.1)', color: 'rgb(var(--accent))' }}
-            >
-              Confirming…
-            </span>
-          )}
-
-          {/* Right-side actions — same treatment as classic cards (#22b):
-              no teleporting extend button; the TTL pill is the affordance
-              and the kebab always carries "Extend drive…". */}
-          <div className="ml-auto flex items-center gap-2 shrink-0">
-            <div className="relative" ref={kebabRef} onClick={e => e.stopPropagation()}>
-              <button
-                onClick={() => setKebabOpen(v => !v)}
-                className="w-7 h-7 flex items-center justify-center rounded-lg transition-colors hover:bg-white/5"
-                style={{ color: 'rgb(var(--fg-muted))' }}
-                aria-label="Drive menu"
-              >
-                <MoreVertical size={14} />
-              </button>
-              {kebabOpen && (
-                <div
-                  className="absolute right-0 top-8 z-20 w-40 rounded-lg border py-1"
-                  style={{ backgroundColor: 'rgb(var(--bg-surface))', borderColor: 'rgb(var(--border))' }}
-                >
-                  <button
-                    onClick={() => {
-                      setKebabOpen(false)
-                      onExtend()
-                    }}
-                    className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5"
-                    style={{ color: 'rgb(var(--fg))' }}
-                  >
-                    <Clock size={13} style={{ color: 'rgb(var(--fg-muted))' }} />
-                    Extend drive…
-                  </button>
-                  {onAutoExtend && (
-                    <button
-                      onClick={() => {
-                        setKebabOpen(false)
-                        onAutoExtend()
-                      }}
-                      className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5"
-                      style={{ color: 'rgb(var(--fg))' }}
-                    >
-                      <RefreshCw size={13} style={{ color: 'rgb(var(--fg-muted))' }} />
-                      Auto-extend…
-                    </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      setKebabOpen(false)
-                      setRenameInput(name)
-                      setRenaming(true)
-                    }}
-                    className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5"
-                    style={{ color: 'rgb(var(--fg))' }}
-                  >
-                    <Pencil size={13} style={{ color: 'rgb(var(--fg-muted))' }} />
-                    Rename
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Bottom line: utilization bar + size + days-left pill + items */}
-        <div className="flex items-center gap-2 mt-2 text-sm">
-          <div
-            className="w-32 h-1 rounded-full shrink-0"
-            style={{ backgroundColor: 'rgb(var(--border))' }}
-            aria-label={`${Math.round(pct)}% used`}
-            title="Exact usage from this drive's storage ledger"
-          >
-            <div
-              className="h-1 rounded-full"
-              style={{
-                width: `${pct}%`,
-                backgroundColor: expired
-                  ? 'rgb(var(--fg-muted))'
-                  : nearlyFull
-                    ? '#ef4444'
-                    : overAdvertised
-                      ? '#f59e0b'
-                      : 'rgb(var(--fg))',
-              }}
-            />
-          </div>
-          {expired ? (
-            <span style={{ color: '#ef4444' }}>Expired — files are no longer stored on the network</span>
-          ) : (
-            <span
-              style={{ color: nearlyFull ? '#ef4444' : overAdvertised ? '#f59e0b' : 'rgb(var(--fg-muted))' }}
-              title={
-                overAdvertised
-                  ? 'Drives include reserve space — uploads keep working past the advertised size'
-                  : undefined
-              }
-            >
-              {usedBytes > 0
-                ? `${formatBytes(usedBytes)} / ${driveSizeLabel(drive.depth)}`
-                : driveSizeLabel(drive.depth)}
-            </span>
-          )}
-          {!expired && ttlSeconds !== null && (
-            // Clickable extend affordance (#22b) — same as classic cards.
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                onExtend()
-              }}
-              title={addingTime ? 'Paid. The new time shows here in a moment.' : 'Extend drive — add space or time'}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full transition-colors hover:ring-1"
-              style={
-                isCriticalTtl
-                  ? { backgroundColor: 'rgba(239,68,68,0.1)', color: '#ef4444' }
-                  : { backgroundColor: 'rgba(255,255,255,0.05)', color: 'rgb(var(--fg-muted))' }
-              }
-            >
-              <Clock size={11} />
-              <span className={needsExtend && !addingTime ? 'underline underline-offset-2' : undefined}>
-                {addingTime ? 'Extending…' : ttlToDays(ttlSeconds)}
-              </span>
-            </button>
-          )}
-          <span style={{ color: 'rgb(var(--border))' }}>|</span>
-          <span style={{ color: 'rgb(var(--fg-muted))' }}>
-            {drive.files.length === 1 ? '1 file' : `${drive.files.length} files`}
-          </span>
-        </div>
-      </div>
-    </div>
-  )
+  return <DriveRow view={view} onOpen={onOpen} onExtend={onExtend} onAutoExtend={onAutoExtend} onRename={onRename} />
 }
 
 // ─── Expired drive row (#106) ─────────────────────────────────────────────────
@@ -472,7 +281,7 @@ function estimateChunks(size: number): number {
 function FileRow({
   file,
   encrypted,
-  ttlSeconds,
+  uploadedAt,
   copied,
   deleting,
   onCopy,
@@ -482,7 +291,8 @@ function FileRow({
 }: {
   file: ReclaimableFile
   encrypted: boolean
-  ttlSeconds?: number
+  /** ms; null for a file without a date (uploaded before dates were kept). */
+  uploadedAt: number | null
   copied: boolean
   deleting: boolean
   onCopy: () => void
@@ -491,8 +301,6 @@ function FileRow({
   onDragEnd?: () => void
 }) {
   const openUrl = swarmContentUrl(file.reference)
-  const ttlDays = ttlSeconds ? ttlSeconds / 86400 : null
-  const urgent = ttlDays !== null && ttlDays <= 7
   // Progress mirrors the module-level in-flight map so a row remounted after
   // navigation shows the running download's NN% again instead of a dead arrow.
   const [downloadPct, setDownloadPct] = useState<number | null>(() => inFlightDownloads.get(file.reference) ?? null)
@@ -575,7 +383,7 @@ function FileRow({
       </div>
 
       {/* Name — folders are browseable, link them like classic rows */}
-      <div className="flex items-center gap-2 flex-1 min-w-0">
+      <div className="flex items-center gap-2 flex-1 min-w-[7rem]">
         {file.kind === 'manifest' && !encrypted ? (
           <a
             href={openUrl}
@@ -599,12 +407,14 @@ function FileRow({
         ~{formatBytes(file.chunkCount * 4096)}
       </span>
 
-      {/* Expiry (the drive's TTL — all files on a drive expire together).
-          While a download runs the same area shows prominent progress instead
+      {/* While a download runs this area shows prominent progress
           (finding #7 — a % between action icons was nearly invisible). */}
       {downloadPct !== null ? (
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="h-1 rounded-full overflow-hidden w-24" style={{ backgroundColor: 'rgb(var(--border))' }}>
+        <div className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden">
+          <div
+            className="h-1 rounded-full overflow-hidden w-24 shrink min-w-0"
+            style={{ backgroundColor: 'rgb(var(--border))' }}
+          >
             <div
               className="h-full rounded-full transition-all"
               style={{ width: `${Math.max(downloadPct, 2)}%`, backgroundColor: 'rgb(var(--accent))' }}
@@ -618,25 +428,9 @@ function FileRow({
           </span>
         </div>
       ) : (
-        ttlSeconds !== undefined && (
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="h-1 rounded-full overflow-hidden w-24" style={{ backgroundColor: 'rgb(var(--border))' }}>
-              <div
-                className="h-full rounded-full transition-all"
-                style={{
-                  width: `${Math.max(2, Math.min(100, ((ttlDays ?? 0) / 365) * 100))}%`,
-                  backgroundColor: urgent ? '#ef4444' : '#4ade80',
-                }}
-              />
-            </div>
-            <span
-              className="text-[10px] uppercase tracking-widest font-semibold w-24 text-right whitespace-nowrap"
-              style={{ color: urgent ? '#ef4444' : 'rgb(var(--fg-muted))' }}
-            >
-              {ttlToDays(ttlSeconds)} left
-            </span>
-          </div>
-        )
+        // When it was uploaded. How long it stays is the drive's own figure
+        // (all files on a drive expire together), shown once, in the header.
+        <UploadedCell at={uploadedAt} />
       )}
 
       {/* Actions */}
@@ -752,13 +546,29 @@ export function ReclaimableDriveView({
   drive,
   stamp,
   customName,
+  autoExtend,
+  onExtend,
+  onRename,
+  fileSort,
+  onPickFileSort,
   onBack,
 }: {
   drive: ReclaimableDrive
   stamp?: Stamp
   customName?: string
+  /** Automatic extension of this drive, or null when it is off. */
+  autoExtend: AutoExtendMark | null
+  /** Open the Extend window (time, space, automatic extension). */
+  onExtend: () => void
+  onRename: (name: string) => void
+  /** The order of the file list — one choice for every drive, kept by the page. */
+  fileSort: SortChoice<FileSortKey>
+  onPickFileSort: (key: FileSortKey) => void
   onBack: () => void
 }) {
+  const status = useReclaimableStatus(drive, stamp)
+  const [renaming, setRenaming] = useState(false)
+
   const queryClient = useQueryClient()
   const inputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -941,7 +751,32 @@ export function ReclaimableDriveView({
   }
 
   const openFolder = openFolderId ? (drive.folders.find(folder => folder.id === openFolderId) ?? null) : null
-  const visibleFiles = drive.files.filter(file => (openFolderId ? file.folderId === openFolderId : !file.folderId))
+  // Files in the chosen order. Size is the same estimate the rows show.
+  const visibleFiles = sortFiles(
+    drive.files
+      .filter(file => (openFolderId ? file.folderId === openFolderId : !file.folderId))
+      .map(file => ({
+        file,
+        id: file.reference,
+        name: file.name,
+        sizeBytes: file.chunkCount * 4096,
+        uploaded: file.uploadDate ?? null,
+      })),
+    fileSort,
+  ).map(row => row.file)
+  // The three-dot menu — the same actions as on the drive list. Not on an
+  // expired drive: there is nothing left to extend.
+  const driveMenu = !status.expired && (
+    <DriveActionsMenu
+      onExtend={onExtend}
+      onAutoExtend={onExtend}
+      onRename={() => {
+        setOpenFolderId(null)
+        setRenaming(true)
+      }}
+      extendDisabled={Boolean(stamp && !stamp.usable)}
+    />
+  )
   const folderCounts = new Map<string, number>()
 
   for (const file of drive.files) {
@@ -951,7 +786,7 @@ export function ReclaimableDriveView({
   return (
     <div className="p-6">
       {/* Breadcrumb — same shape as the classic drive view */}
-      <div className="flex items-center gap-2 mb-6">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 mb-6">
         {openFolder ? (
           <>
             <button
@@ -976,7 +811,19 @@ export function ReclaimableDriveView({
               Drive
             </button>
             <span style={{ color: 'rgb(var(--fg-muted))' }}>/</span>
-            <span className="text-sm font-medium truncate">{name}</span>
+            {renaming ? (
+              <InlineRename
+                initial={name}
+                className="text-sm font-medium"
+                onCommit={newName => {
+                  onRename(newName)
+                  setRenaming(false)
+                }}
+                onCancel={() => setRenaming(false)}
+              />
+            ) : (
+              <span className="text-sm font-medium truncate">{name}</span>
+            )}
             {drive.encrypted && <Lock size={12} className="shrink-0" style={{ color: 'rgb(var(--fg-muted))' }} />}
             <span
               className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium shrink-0"
@@ -993,6 +840,17 @@ export function ReclaimableDriveView({
               >
                 <Clock size={11} />
                 Expired
+              </span>
+            )}
+            {!expired && autoExtend && <AutoExtendPill mark={autoExtend} onClick={onExtend} />}
+            {status.days && <DaysPill mark={status.days} onClick={onExtend} />}
+            {!expired && (
+              <span
+                className="text-xs whitespace-nowrap hidden sm:inline"
+                style={{ color: status.usage.textColor }}
+                title={status.usage.title}
+              >
+                {status.usage.text}
               </span>
             )}
           </>
@@ -1023,6 +881,7 @@ export function ReclaimableDriveView({
             Folder
           </button>
         )}
+        {driveMenu}
       </div>
 
       {/* Expired banner (#106): honest tombstone — the batch is gone on-chain */}
@@ -1270,25 +1129,28 @@ export function ReclaimableDriveView({
             : 'No files yet. Files you delete from this drive free their space for new uploads.'}
         </p>
       ) : (
-        <div className="divide-y" style={{ borderColor: 'rgb(var(--border))' }}>
-          {visibleFiles.map(file => (
-            <FileRow
-              key={file.reference}
-              file={file}
-              encrypted={drive.encrypted}
-              ttlSeconds={expired ? undefined : stamp?.usable ? stamp.batchTTL : (drive.batchTTL ?? undefined)}
-              copied={copiedRef === file.reference}
-              deleting={deletingRef === file.reference}
-              onCopy={() => copyLink(file.reference)}
-              onDelete={() => setConfirmDelete(file)}
-              onDragStart={() => setDraggingRef(file.reference)}
-              onDragEnd={() => {
-                setDraggingRef(null)
-                setDragOverTarget(null)
-              }}
-            />
-          ))}
-        </div>
+        <>
+          <FileListHeader choice={fileSort} onPick={onPickFileSort} actionsWidth={fileActionsWidth(drive.encrypted)} />
+          <div className="divide-y" style={{ borderColor: 'rgb(var(--border))' }}>
+            {visibleFiles.map(file => (
+              <FileRow
+                key={file.reference}
+                file={file}
+                encrypted={drive.encrypted}
+                uploadedAt={file.uploadDate ?? null}
+                copied={copiedRef === file.reference}
+                deleting={deletingRef === file.reference}
+                onCopy={() => copyLink(file.reference)}
+                onDelete={() => setConfirmDelete(file)}
+                onDragStart={() => setDraggingRef(file.reference)}
+                onDragEnd={() => {
+                  setDraggingRef(null)
+                  setDragOverTarget(null)
+                }}
+              />
+            ))}
+          </div>
+        </>
       )}
 
       {confirmDelete && (

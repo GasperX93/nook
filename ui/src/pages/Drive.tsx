@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -14,7 +13,6 @@ import {
   Globe,
   HardDrive,
   Lock,
-  MoreVertical,
   PanelLeft,
   Pencil,
   Plus,
@@ -47,7 +45,7 @@ import {
   waitWhileBeeDown,
   type Stamp,
 } from '../api/bee'
-import { type AutoExtendEntry, serverApi } from '../api/server'
+import { type AutoExtendEntry, type ReclaimableDrive, serverApi } from '../api/server'
 import {
   useAddresses,
   useBuyStamp,
@@ -76,7 +74,12 @@ import {
 } from '../utils/directory'
 import AddSharedDriveModal from '../components/AddSharedDriveModal'
 import ENSModal from '../components/ENSModal'
-import { ExpiredDriveRow, ReclaimableDriveCard, ReclaimableDriveView } from '../components/ReclaimableDrive'
+import {
+  ExpiredDriveRow,
+  ReclaimableDriveCard,
+  ReclaimableDriveView,
+  reclaimableLastUpload,
+} from '../components/ReclaimableDrive'
 import FolderCard from '../components/FolderCard'
 import ShareModal from '../components/ShareModal'
 import { Switch } from '../components/ui/switch'
@@ -87,6 +90,56 @@ import { type DriveSpace, driveSpace, fitsInDrive } from '../lib/drive-space'
 import { extendPlan } from '../lib/extend-plan'
 import { growingTo, useDriveResize } from '../store/drive-resize'
 import { useAddingTime } from '../hooks/useAddingTime'
+import DriveRow, {
+  AutoExtendPill,
+  autoExtendMark,
+  DaysPill,
+  DriveList,
+  ROW_GRID,
+  SharedListHeader,
+  SortButton,
+  useListWidth,
+  DriveListHeader,
+  fileActionsWidth,
+  FileListHeader,
+  InlineRename,
+  type AutoExtendMark,
+  type DaysMark,
+  type DriveRowView,
+  UploadedCell,
+} from '../components/DriveRow'
+import DriveActionsMenu from '../components/DriveActionsMenu'
+import {
+  DEFAULT_DRIVE_SORT,
+  DEFAULT_FILE_SORT,
+  DRIVE_FIRST_DIR,
+  DRIVE_SORT_KEYS,
+  DRIVE_SORT_STORAGE,
+  DEFAULT_SHARED_FILE_SORT,
+  DEFAULT_SHARED_SORT,
+  FILE_FIRST_DIR,
+  FILE_SORT_KEYS,
+  FILE_SORT_STORAGE,
+  SHARED_FILE_SORT_KEYS,
+  SHARED_FILE_SORT_STORAGE,
+  SHARED_FIRST_DIR,
+  SHARED_SORT_KEYS,
+  SHARED_SORT_STORAGE,
+  sortShared,
+  uploadDayLabel,
+  type SharedSortKey,
+  lastUploadOf,
+  loadSort,
+  nextSort,
+  saveSort,
+  sortDrives,
+  sortFiles,
+  type DriveSortKey,
+  type DriveSortRow,
+  type FileSortKey,
+  type SortChoice,
+} from '../lib/list-sort'
+import { sharedColumns } from '../lib/drive-columns'
 import { sendDriveOps, toPatch, useDriveDataStore } from '../store/drive-data'
 import { formatBytes } from '../lib/format-bytes'
 import { isDriveFullError, withUploadRetries } from '../lib/upload-retry'
@@ -112,21 +165,6 @@ import {
 const USAGE_TOOLTIP =
   'Used is everything this drive stores on the network, including folder indexes and older versions of a website.'
 
-function timeUntil(ms: number): { label: string; urgent: boolean } {
-  const diff = ms - Date.now()
-
-  if (diff <= 0) return { label: 'Expired', urgent: true }
-  const days = Math.floor(diff / 86_400_000)
-
-  if (days === 0) return { label: 'Today', urgent: true }
-
-  if (days <= 7) return { label: `${days}d left`, urgent: true }
-
-  if (days < 30) return { label: `${days}d left`, urgent: false }
-
-  return { label: `${Math.floor(days / 30)}mo left`, urgent: false }
-}
-
 function ttlToDays(seconds: number): string {
   const d = Math.floor(seconds / 86400)
 
@@ -135,14 +173,6 @@ function ttlToDays(seconds: number): string {
   if (d < 365) return `${d}d`
 
   return `${Math.floor(d / 365)}y`
-}
-
-function ttlColor(seconds: number): string {
-  if (seconds < 7 * 86400) return '#ef4444'
-
-  if (seconds < 30 * 86400) return '#f59e0b'
-
-  return '#4ade80'
 }
 
 function isImageFile(name: string): boolean {
@@ -214,28 +244,6 @@ function PlanButton({ label, selected, onClick }: { label: string; selected: boo
     >
       {label}
     </button>
-  )
-}
-
-// ─── ExpiryBar ────────────────────────────────────────────────────────────────
-
-/**
- * Time left on a FIXED one-year scale (R3-6), matching the deletable-drive
- * card: same time left ⇒ same bar, whatever the file's upload date. Files on
- * a drive expire together, so a per-file lifetime ratio only confused.
- */
-function ExpiryBar({ expiresAt }: { expiresAt: number }) {
-  const daysLeft = (expiresAt - Date.now()) / 86_400_000
-  const pct = Math.max(2, Math.min(100, (daysLeft / 365) * 100))
-  const urgent = daysLeft <= 7
-
-  return (
-    <div className="h-1 rounded-full overflow-hidden w-24" style={{ backgroundColor: 'rgb(var(--border))' }}>
-      <div
-        className="h-full rounded-full transition-all"
-        style={{ width: `${pct}%`, backgroundColor: urgent ? '#ef4444' : '#4ade80' }}
-      />
-    </div>
   )
 }
 
@@ -1358,7 +1366,6 @@ interface RecordRowProps {
   // network price changes) leaves it stale, showing "Expired" on files whose
   // batch is alive. The snapshot is only the fallback when Bee doesn't list
   // the stamp.
-  liveExpiresAt?: number
   copiedId: string | null
   /** Last download failure for a record (R3b-1b) — shown inline with a retry, never an alert */
   downloadErrors: Record<string, string>
@@ -1376,7 +1383,6 @@ interface RecordRowProps {
 
 function RecordRow({
   record,
-  liveExpiresAt,
   copiedId,
   downloadErrors,
   gatewayUrl,
@@ -1389,8 +1395,6 @@ function RecordRow({
   onDragStart,
   onDragEnd,
 }: RecordRowProps) {
-  const expiresAt = liveExpiresAt ?? record.expiresAt
-  const { label: expiry, urgent } = timeUntil(expiresAt)
   const linkHash = record.feedManifestAddress ?? record.hash
   const isEnc = record.isEncrypted && record.actPublisher && record.actHistoryRef
   // Still propagating (#23): the record exists from the moment the local
@@ -1470,7 +1474,7 @@ function RecordRow({
       </div>
 
       {/* Name + feed badge */}
-      <div className="flex items-center gap-2 flex-1 min-w-0">
+      <div className="flex items-center gap-2 flex-1 min-w-[7rem] overflow-hidden">
         {(record.type === 'folder' || record.type === 'website') && !isEnc ? (
           <a
             href={swarmContentUrl(linkHash)}
@@ -1487,7 +1491,7 @@ function RecordRow({
         {record.hasFeed && (
           <button
             onClick={() => onUpdate(record.id)}
-            className="shrink-0 flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium transition-opacity hover:opacity-80"
+            className="shrink-[1000] min-w-0 overflow-hidden whitespace-nowrap flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium transition-opacity hover:opacity-80"
             style={{ backgroundColor: 'rgba(247,104,8,0.12)', color: 'rgb(var(--accent))' }}
           >
             <RefreshCw size={9} />
@@ -1500,7 +1504,7 @@ function RecordRow({
             target="_blank"
             rel="noreferrer"
             title={`${record.ensDomain}.limo`}
-            className="shrink-0 flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium transition-opacity hover:opacity-80"
+            className="shrink-[1000] min-w-0 overflow-hidden whitespace-nowrap flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium transition-opacity hover:opacity-80"
             style={{ backgroundColor: 'rgba(74,222,128,0.12)', color: '#4ade80' }}
           >
             {record.ensDomain}
@@ -1521,8 +1525,11 @@ function RecordRow({
           prominent download progress: a % squeezed between action icons was
           nearly invisible (finding #7). */}
       {downloadPct !== null ? (
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-24 h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'rgb(var(--border))' }}>
+        <div className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden">
+          <div
+            className="w-24 shrink min-w-0 h-1 rounded-full overflow-hidden"
+            style={{ backgroundColor: 'rgb(var(--border))' }}
+          >
             <div
               className="h-full rounded-full transition-all"
               style={{ width: `${Math.max(downloadPct, 2)}%`, backgroundColor: 'rgb(var(--accent))' }}
@@ -1539,16 +1546,19 @@ function RecordRow({
       ) : downloadErrors[record.id] ? (
         // Failed download (R3b-1b): inline, in the same status column, with a
         // retry — the reason is on hover so the row keeps its layout.
-        <div className="flex items-center justify-end gap-2 shrink-0 w-[12.5rem]" title={downloadErrors[record.id]}>
+        <div
+          className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden w-[12.5rem]"
+          title={downloadErrors[record.id]}
+        >
           <span
-            className="text-[10px] uppercase tracking-widest font-semibold whitespace-nowrap"
+            className="text-[10px] uppercase tracking-widest font-semibold truncate min-w-0"
             style={{ color: '#ef4444' }}
           >
             Download failed
           </span>
           <button
             onClick={() => onDownload(record.id, record.hash, record.name)}
-            className="text-[10px] uppercase tracking-widest font-semibold underline whitespace-nowrap"
+            className="text-[10px] uppercase tracking-widest font-semibold underline whitespace-nowrap shrink-0"
             style={{ color: 'rgb(var(--fg))' }}
           >
             Retry
@@ -1557,8 +1567,11 @@ function RecordRow({
       ) : updating || record.pendingTagUid !== undefined ? (
         // Still spreading to the network (#23) — same prominent treatment as
         // downloads, driven by the tracker entry this record's tag feeds.
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-24 h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'rgb(var(--border))' }}>
+        <div className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden">
+          <div
+            className="w-24 shrink min-w-0 h-1 rounded-full overflow-hidden"
+            style={{ backgroundColor: 'rgb(var(--border))' }}
+          >
             <div
               className="h-full rounded-full transition-all"
               style={{
@@ -1576,15 +1589,9 @@ function RecordRow({
           </span>
         </div>
       ) : (
-        <div className="flex items-center gap-2 shrink-0">
-          <ExpiryBar expiresAt={expiresAt} />
-          <span
-            className="text-[10px] uppercase tracking-widest font-semibold w-24 text-right whitespace-nowrap"
-            style={{ color: urgent ? '#ef4444' : 'rgb(var(--fg-muted))' }}
-          >
-            {expiry}
-          </span>
-        </div>
+        // When it was uploaded. How long it stays is the drive's own figure
+        // (every file on a drive expires with it), shown once, in the header.
+        <UploadedCell at={record.uploadedAt ?? null} />
       )}
 
       {/* Actions */}
@@ -1658,74 +1665,11 @@ function RecordRow({
 
 // ─── DriveCard ─────────────────────────────────────────────────────────────────
 
-interface DriveCardProps {
-  stamp: Stamp
-  records: UploadRecord[]
-  folders: DriveFolder[]
-  gatewayUrl: string
-  copiedId: string | null
-  customName?: string
-  /** Auto-extend enabled for this drive (#129) — shows the card badge. */
-  autoExtendOn?: boolean
-  /** Configured duration in months — for the badge tooltip. */
-  autoExtendMonths?: number
-  /** In the advance-notice window (#138) — badge turns amber. */
-  autoExtendUpcoming?: boolean
-  /** Last automatic extension failed (#138) — badge turns red. */
-  autoExtendFailed?: boolean
-  /** Why it failed — shown in the badge tooltip, self-contained. */
-  autoExtendFailedReason?: string
-  /** Open the auto-extend dialog (#129). */
-  onAutoExtend?: () => void
-  encrypted?: boolean
-  granteeCount?: number
-  /** Latest public metadata-wrapper ref — the health-check target (#93). */
-  wrapperRef?: string
-  onOpen: (folderId?: string) => void
-  onExtend: () => void
-  onShare?: () => void
-  onRename: (name: string) => void
-  onCopy: (id: string, hash: string) => void
-  onUpdate: (id: string) => void
-  onDownload: (id: string, hash: string, name: string) => void
-  onRemove: (id: string) => void
-  onSetENS: (id: string) => void
-  onMoveToFolder: (recordId: string, folderId: string) => void
-}
-
-function DriveCard({
-  stamp,
-  records,
-  folders,
-  gatewayUrl,
-  copiedId,
-  customName,
-  onOpen,
-  onExtend,
-  onRename,
-  onCopy,
-  onUpdate,
-  onDownload,
-  onRemove,
-  onSetENS,
-  encrypted,
-  granteeCount,
-  wrapperRef,
-  onShare,
-  onMoveToFolder,
-  autoExtendOn,
-  autoExtendMonths,
-  autoExtendUpcoming,
-  autoExtendFailed,
-  autoExtendFailedReason,
-  onAutoExtend,
-}: DriveCardProps) {
-  const [inlineDraggingId, setInlineDraggingId] = useState<string | null>(null)
-  const [inlineDragOverFolderId, setInlineDragOverFolderId] = useState<string | null>(null)
-  const [renaming, setRenaming] = useState(false)
-  const [renameInput, setRenameInput] = useState('')
-  const [kebabOpen, setKebabOpen] = useState(false)
-  const kebabRef = useRef<HTMLDivElement>(null)
+/**
+ * What a normal drive shows about its space and its days left — the same on
+ * the drive list and in the header inside the drive.
+ */
+function useNormalDriveStatus(stamp: Stamp, records: UploadRecord[]) {
   // A size change still on its way: Bee shows the old size for a minute or
   // two after the Extend window closes. Check more often until it arrives.
   const growing = growingTo(
@@ -1733,19 +1677,14 @@ function DriveCard({
     stamp.depth,
   )
   const addingTime = useAddingTime(stamp.batchID, stamp.batchTTL)
-  const cardQueryClient = useQueryClient()
+  const queryClient = useQueryClient()
 
   useEffect(() => {
     if (growing === null) return
-    const timer = setInterval(async () => cardQueryClient.invalidateQueries({ queryKey: ['bee', 'stamps'] }), 10_000)
+    const timer = setInterval(async () => queryClient.invalidateQueries({ queryKey: ['bee', 'stamps'] }), 10_000)
 
     return () => clearInterval(timer)
-  }, [growing, cardQueryClient])
-  const MAX_TTL = 365 * 24 * 3600
-  const ttlPct = Math.min((stamp.batchTTL / MAX_TTL) * 100, 100)
-  const color = ttlColor(stamp.batchTTL)
-  const hasName = Boolean(customName || stamp.label)
-  const driveName = customName || stamp.label || `${stamp.batchID.slice(0, 8)}…`
+  }, [growing, queryClient])
   // Used = what the drive really stores (Bee's bucket counts); see lib/drive-space.
   const { data: driveUsage } = useDriveUsage()
   const space = driveSpace(
@@ -1756,6 +1695,126 @@ function DriveCard({
   )
   const isFull = space.state === 'full'
   const spaceColor = isFull ? '#ef4444' : space.state === 'almost-full' ? '#f59e0b' : 'rgb(var(--fg-muted))'
+  const ttlDays = stamp.batchTTL / 86400
+  const usage: DriveRowView['usage'] = {
+    pct: space.usedRatio * 100,
+    barColor: isFull ? '#ef4444' : space.state === 'almost-full' ? '#f59e0b' : 'rgb(var(--fg))',
+    textColor: spaceColor,
+    barTitle: USAGE_TOOLTIP,
+    title: growing !== null ? 'The network confirms the new size in a minute or two.' : USAGE_TOOLTIP,
+    text:
+      growing !== null
+        ? `Extending to ${driveSizeLabel(growing)}…`
+        : isFull
+          ? `${driveSizeLabel(stamp.depth)} · Full`
+          : space.usedBytes > 0
+            ? `${formatBytes(space.usedBytes)} of ${driveSizeLabel(stamp.depth)}${space.state === 'almost-full' ? ' · almost full' : ''}`
+            : driveSizeLabel(stamp.depth),
+  }
+  // The pill only exists for a usable drive. Critical = red at 7 days or
+  // less; the underline comes earlier so there is time to act.
+  const days: DaysMark | null = stamp.usable
+    ? {
+        text: addingTime ? 'Extending…' : ttlToDays(stamp.batchTTL),
+        critical: !addingTime && ttlDays > 0 && ttlDays <= 7,
+        underline: !addingTime && ((ttlDays > 0 && ttlDays <= 30) || isFull),
+        title: addingTime ? 'Paid. The new time shows here in a moment.' : 'Extend drive — add space or time',
+      }
+    : null
+
+  return { usage, days }
+}
+
+/** Files and folders of a drive as one count, with the split in the tooltip. */
+function driveItems(fileCount: number, folderCount: number, filesBytes: number): DriveRowView['items'] {
+  const total = fileCount + folderCount
+  const parts = []
+
+  if (folderCount > 0) parts.push(`${folderCount} folder${folderCount !== 1 ? 's' : ''}`)
+  parts.push(`${fileCount} file${fileCount !== 1 ? 's' : ''}`)
+
+  return {
+    text: total === 1 ? '1 item' : `${total} items`,
+    // What your files add up to (R7-6) — next to how full the drive is.
+    title: parts.join(', ') + (filesBytes > 0 ? ` · ${formatBytes(filesBytes)}` : ''),
+  }
+}
+
+/** Inside a drive: automatic extension, days left and used space, as on the drive list. */
+function DriveHeaderStatus({
+  stamp,
+  records,
+  autoExtend,
+  onExtend,
+}: {
+  stamp: Stamp
+  records: UploadRecord[]
+  autoExtend: AutoExtendMark | null
+  onExtend: () => void
+}) {
+  const { usage, days } = useNormalDriveStatus(stamp, records)
+
+  return (
+    <>
+      {!stamp.usable && (
+        <span
+          className="text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-widest animate-pulse shrink-0"
+          style={{ backgroundColor: 'rgba(247,104,8,0.1)', color: 'rgb(var(--accent))' }}
+        >
+          Confirming…
+        </span>
+      )}
+      {autoExtend && <AutoExtendPill mark={autoExtend} onClick={onExtend} />}
+      {days && <DaysPill mark={days} onClick={onExtend} />}
+      <span
+        className="text-xs whitespace-nowrap hidden sm:inline"
+        style={{ color: usage.textColor }}
+        title={usage.title}
+      >
+        {usage.text}
+      </span>
+    </>
+  )
+}
+
+interface DriveCardProps {
+  stamp: Stamp
+  records: UploadRecord[]
+  folders: DriveFolder[]
+  customName?: string
+  /** Automatic extension of this drive (#129, #138), or null when it is off. */
+  autoExtend: AutoExtendMark | null
+  /** Open the auto-extend dialog (#129). */
+  onAutoExtend?: () => void
+  encrypted?: boolean
+  granteeCount?: number
+  /** Latest public metadata-wrapper ref — the health-check target (#93). */
+  wrapperRef?: string
+  onOpen: () => void
+  onExtend: () => void
+  onShare?: () => void
+  onRename: (name: string) => void
+}
+
+/** A normal drive on the drive list: fills the shared row from Bee's batch and the upload records. */
+function DriveCard({
+  stamp,
+  records,
+  folders,
+  customName,
+  onOpen,
+  onExtend,
+  onRename,
+  encrypted,
+  granteeCount,
+  wrapperRef,
+  onShare,
+  autoExtend,
+  onAutoExtend,
+}: DriveCardProps) {
+  const { usage, days } = useNormalDriveStatus(stamp, records)
+  const hasName = Boolean(customName || stamp.label)
+  const driveName = customName || stamp.label || `${stamp.batchID.slice(0, 8)}…`
   // #93: slow-cadence health check for SHARED drives. Target = the PUBLIC
   // metadata wrapper (the first hop recipients resolve) — ACT file refs are
   // encrypted pointers that stewardship cannot verify, so drives without a
@@ -1799,361 +1858,53 @@ function DriveCard({
     await healthQueryClient.invalidateQueries({ queryKey: ['drive-health', stamp.batchID, wrapperRef] })
     setFixingAvailability(false)
   }
-  const ttlDays = stamp.batchTTL / 86400
-  // Critical = days-pill turns red. Matches Figma's 'red at ≤7 days' threshold.
-  const isCriticalTtl = stamp.usable && ttlDays > 0 && ttlDays <= 7
-  // Extend button surfaces earlier so users have time to act before things go red.
-  const needsExtend = stamp.usable && ((ttlDays > 0 && ttlDays <= 30) || isFull)
-  const hasWebsite = records.some(r => r.type === 'website')
 
-  // Close kebab on outside click
-  useEffect(() => {
-    if (!kebabOpen) return
-    const handler = (e: MouseEvent) => {
-      if (kebabRef.current && !kebabRef.current.contains(e.target as Node)) setKebabOpen(false)
-    }
-    document.addEventListener('mousedown', handler)
-
-    return () => document.removeEventListener('mousedown', handler)
-  }, [kebabOpen])
-  const rootFolders = folders.filter(f => !f.parentFolderId)
-  const rootFiles = records.filter(r => !r.folderId)
-  const itemSummary = (() => {
-    const parts = []
-
-    if (rootFolders.length > 0) parts.push(`${rootFolders.length} folder${rootFolders.length !== 1 ? 's' : ''}`)
-
-    if (rootFiles.length > 0) parts.push(`${rootFiles.length} file${rootFiles.length !== 1 ? 's' : ''}`)
-
-    // What your files add up to (R7-6) — next to how full the drive is.
-    const filesBytes = records.reduce((sum, r) => sum + (r.size ?? 0), 0)
-
-    return (parts.join(', ') || '0 files') + (filesBytes > 0 ? ` · ${formatBytes(filesBytes)}` : '')
-  })()
-
-  function renderInlineFolder(folder: DriveFolder, depth: number): React.ReactElement {
-    return (
-      <div key={folder.id} style={{ paddingLeft: `${depth * 12}px` }}>
-        <div
-          onClick={() => onOpen(folder.id)}
-          onDragOver={e => {
-            e.preventDefault()
-            setInlineDragOverFolderId(folder.id)
-          }}
-          onDragLeave={e => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node)) setInlineDragOverFolderId(null)
-          }}
-          onDrop={e => {
-            e.preventDefault()
-            const recordId = e.dataTransfer.getData('recordId')
-
-            // Only move if the record belongs to this drive (prevent cross-drive drops)
-            if (recordId && records.find(r => r.id === recordId)) {
-              onMoveToFolder(recordId, folder.id)
-            }
-            setInlineDragOverFolderId(null)
-            setInlineDraggingId(null)
-          }}
-          className="flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer select-none transition-colors hover:bg-white/[0.04]"
-          style={{
-            backgroundColor: inlineDragOverFolderId === folder.id ? 'rgba(247,104,8,0.08)' : undefined,
-            outline: inlineDragOverFolderId === folder.id ? '2px solid rgb(var(--accent))' : 'none',
-            outlineOffset: '-2px',
-          }}
-        >
-          <FolderOpen size={11} style={{ color: 'rgb(var(--fg-muted))' }} />
-          <span className="text-xs flex-1 truncate">{folder.name}</span>
-        </div>
-      </div>
-    )
+  const view: DriveRowView = {
+    name: driveName,
+    hasName,
+    encrypted: encrypted ? { sharedWith: granteeCount && granteeCount > 1 ? granteeCount - 1 : undefined } : undefined,
+    // Neutral (#22c): a website is a content type, not a state.
+    website: records.some(r => r.type === 'website'),
+    confirming: !stamp.usable,
+    autoExtend,
+    usage,
+    items: driveItems(
+      records.length,
+      folders.length,
+      records.reduce((sum, r) => sum + (r.size ?? 0), 0),
+    ),
+    lastUpload: lastUploadOf(records.map(r => r.uploadedAt)),
+    days,
   }
 
   return (
-    <div className="border-b" style={{ borderColor: 'rgb(var(--border))' }}>
-      <div
-        className="px-4 py-3 hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer"
-        onClick={() => onOpen()}
-      >
-        {/* Top line: name + pills + actions */}
-        <div className="flex items-center gap-2">
-          {renaming ? (
-            <input
-              autoFocus
-              value={renameInput}
-              onChange={e => setRenameInput(e.target.value)}
-              onBlur={() => {
-                const val = renameInput.trim()
-
-                if (val) {
-                  onRename(val)
-                  setRenaming(false)
-                } else if (hasName) setRenaming(false)
-              }}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  const val = renameInput.trim()
-
-                  if (val) {
-                    onRename(val)
-                    setRenaming(false)
-                  }
-                }
-
-                if (e.key === 'Escape' && hasName) setRenaming(false)
-              }}
-              onClick={e => e.stopPropagation()}
-              placeholder="Name this drive…"
-              className="text-lg font-medium bg-transparent border-b outline-none flex-1 min-w-0"
-              style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
-            />
-          ) : !hasName ? (
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                setRenameInput('')
-                setRenaming(true)
-              }}
-              className="text-lg font-medium text-left min-w-0 truncate"
-              style={{ color: 'rgb(var(--fg-muted))', fontStyle: 'italic' }}
-            >
-              Name this drive…
-            </button>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 min-w-0 group/drivename">
-              <span className="text-lg font-medium truncate min-w-0">{driveName}</span>
-              {/* Same inline-rename affordance as folders and contacts — the
-                  kebab's Rename item stays as the all-actions fallback. */}
-              <button
-                onClick={e => {
-                  e.stopPropagation()
-                  setRenameInput(driveName)
-                  setRenaming(true)
-                }}
-                className="opacity-0 group-hover/drivename:opacity-100 transition-opacity shrink-0"
-                style={{ color: 'rgb(var(--fg-muted))' }}
-                aria-label={`Rename ${driveName}`}
-              >
-                <Pencil size={13} />
-              </button>
-            </span>
-          )}
-
-          {/* Encrypted pill */}
-          {encrypted && (
-            <span
-              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium shrink-0"
-              style={{ backgroundColor: 'rgba(96,165,250,0.12)', color: '#60a5fa' }}
-            >
-              <Lock size={12} />
-              Encrypted{granteeCount && granteeCount > 1 ? ` · ${granteeCount - 1} shared` : ''}
-            </span>
-          )}
-
-          {/* #93: shared metadata isn't retrievable from the network — the pill
-              carries its own cure: one click re-pushes it from this node. */}
-          {showHealthWarning && (
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                void fixAvailability()
-              }}
-              disabled={fixingAvailability}
-              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold shrink-0 transition-opacity hover:opacity-80 disabled:opacity-60"
-              style={{ backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }}
-              title="Recipients may not be able to open this drive right now — its shared metadata isn't reachable on the network. Click to push it back out from this device."
-            >
-              <AlertTriangle size={11} />
-              {fixingAvailability ? 'Pushing…' : 'Availability · Fix'}
-            </button>
-          )}
-
-          {/* Confirming pill */}
-          {!stamp.usable && (
-            <span
-              className="text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-widest animate-pulse shrink-0"
-              style={{ backgroundColor: 'rgba(247,104,8,0.1)', color: 'rgb(var(--accent))' }}
-            >
-              Confirming…
-            </span>
-          )}
-
-          {/* Website pill — neutral (#22c): it's a content type, not a state;
-              green stays reserved for active policies (auto-renew). */}
-          {hasWebsite && (
-            <span
-              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium shrink-0"
-              style={{ backgroundColor: 'rgba(150,150,150,0.12)', color: 'rgb(var(--fg-muted))' }}
-            >
-              <Globe size={11} />
-              Website
-            </span>
-          )}
-
-          {/* Auto-extend badge (#129) — an active spending policy is card-level
-              state; click-through manages or cancels it */}
-          {autoExtendOn && (
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                onAutoExtend?.()
-              }}
-              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium shrink-0 transition-colors hover:bg-white/10"
-              style={
-                autoExtendFailed
-                  ? { backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }
-                  : autoExtendUpcoming
-                    ? { backgroundColor: 'rgba(245,158,11,0.12)', color: '#f59e0b' }
-                    : { backgroundColor: 'rgba(74,222,128,0.1)', color: '#4ade80' }
-              }
-              title={
-                autoExtendFailed
-                  ? `Couldn't extend automatically${autoExtendFailedReason ? `: ${autoExtendFailedReason}` : ''} — click to change it, or add xBZZ`
-                  : autoExtendUpcoming
-                    ? 'Automatic extension coming up in the next days — click for details or to turn it off'
-                    : `Extends automatically${autoExtendMonths ? ` by ${autoExtendMonths} month${autoExtendMonths === 1 ? '' : 's'}` : ''} when under 10 days remain — click to change or turn off`
-              }
-            >
-              <RefreshCw size={11} />
-              auto-extend
-            </button>
-          )}
-
-          {/* Right-side actions. The conditional "Extend storage" button is
-              gone (#22b) — a button teleporting in near expiry made rows feel
-              unstable; the urgent TTL pill is clickable instead, and the
-              kebab always carries "Extend drive…". */}
-          <div className="ml-auto flex items-center gap-2 shrink-0">
-            <div ref={kebabRef} className="relative">
-              <button
-                onClick={e => {
-                  e.stopPropagation()
-                  setKebabOpen(v => !v)
-                }}
-                aria-label="Drive actions"
-                className="w-7 h-7 flex items-center justify-center rounded hover:bg-white/10 transition-colors"
-                style={{ color: 'rgb(var(--fg-muted))' }}
-              >
-                <MoreVertical size={16} />
-              </button>
-              {kebabOpen && (
-                <div
-                  className="absolute right-0 top-full mt-1 rounded-lg border py-1 z-40 w-44"
-                  style={{ backgroundColor: 'rgb(var(--bg-surface))', borderColor: 'rgb(var(--border))' }}
-                  onClick={e => e.stopPropagation()}
-                >
-                  <button
-                    onClick={() => {
-                      setKebabOpen(false)
-                      onExtend()
-                    }}
-                    disabled={!stamp.usable}
-                    className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed"
-                    style={{ color: 'rgb(var(--fg))' }}
-                  >
-                    <Clock size={13} style={{ color: 'rgb(var(--fg-muted))' }} />
-                    Extend drive…
-                  </button>
-                  {onAutoExtend && (
-                    <button
-                      onClick={() => {
-                        setKebabOpen(false)
-                        onAutoExtend()
-                      }}
-                      disabled={!stamp.usable}
-                      className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed"
-                      style={{ color: 'rgb(var(--fg))' }}
-                    >
-                      <RefreshCw size={13} style={{ color: 'rgb(var(--fg-muted))' }} />
-                      Auto-extend…
-                    </button>
-                  )}
-                  {encrypted && onShare && (
-                    <button
-                      onClick={() => {
-                        setKebabOpen(false)
-                        onShare()
-                      }}
-                      className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5"
-                      style={{ color: 'rgb(var(--fg))' }}
-                    >
-                      <Share2 size={13} style={{ color: 'rgb(var(--fg-muted))' }} />
-                      Share…
-                    </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      setKebabOpen(false)
-                      setRenameInput(hasName ? driveName : '')
-                      setRenaming(true)
-                    }}
-                    className="flex items-center gap-2 w-full px-3 py-2 text-xs transition-colors hover:bg-white/5"
-                    style={{ color: 'rgb(var(--fg))' }}
-                  >
-                    <Pencil size={13} style={{ color: 'rgb(var(--fg-muted))' }} />
-                    Rename
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Bottom line: utilization bar + size + days-left pill + items */}
-        <div className="flex items-center gap-2 mt-2 text-sm">
-          <div
-            className="w-32 h-1 rounded-full shrink-0"
-            style={{ backgroundColor: 'rgb(var(--border))' }}
-            aria-label={`${Math.round(space.usedRatio * 100)}% used`}
-            title={USAGE_TOOLTIP}
+    <DriveRow
+      view={view}
+      onOpen={onOpen}
+      onExtend={onExtend}
+      onAutoExtend={onAutoExtend}
+      onShare={encrypted ? onShare : undefined}
+      onRename={onRename}
+      extra={
+        // #93: shared metadata isn't retrievable from the network — the pill
+        // carries its own cure: one click re-pushes it from this node.
+        showHealthWarning && (
+          <button
+            onClick={e => {
+              e.stopPropagation()
+              void fixAvailability()
+            }}
+            disabled={fixingAvailability}
+            className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold shrink-0 transition-opacity hover:opacity-80 disabled:opacity-60"
+            style={{ backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }}
+            title="Recipients may not be able to open this drive right now — its shared metadata isn't reachable on the network. Click to push it back out from this device."
           >
-            <div
-              className="h-1 rounded-full"
-              style={{
-                width: `${space.usedRatio * 100}%`,
-                backgroundColor: isFull ? '#ef4444' : space.state === 'almost-full' ? '#f59e0b' : 'rgb(var(--fg))',
-              }}
-            />
-          </div>
-          <span
-            style={{ color: spaceColor }}
-            title={growing !== null ? 'The network confirms the new size in a minute or two.' : USAGE_TOOLTIP}
-          >
-            {growing !== null
-              ? `Extending to ${driveSizeLabel(growing)}…`
-              : isFull
-                ? `${driveSizeLabel(stamp.depth)} · Full`
-                : space.usedBytes > 0
-                  ? `${formatBytes(space.usedBytes)} of ${driveSizeLabel(stamp.depth)}${space.state === 'almost-full' ? ' · almost full' : ''}`
-                  : driveSizeLabel(stamp.depth)}
-          </span>
-          {stamp.usable && (
-            // The TTL pill is the extend affordance (#22b): where urgency
-            // shows is where the action lives. Replaces the conditional
-            // "Extend storage" button that popped in near expiry.
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                onExtend()
-              }}
-              title={addingTime ? 'Paid. The new time shows here in a moment.' : 'Extend drive — add space or time'}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full transition-colors hover:ring-1"
-              style={
-                isCriticalTtl && !addingTime
-                  ? { backgroundColor: 'rgba(239,68,68,0.1)', color: '#ef4444' }
-                  : { backgroundColor: 'rgba(255,255,255,0.05)', color: 'rgb(var(--fg-muted))' }
-              }
-            >
-              <Clock size={11} />
-              <span className={needsExtend && !addingTime ? 'underline underline-offset-2' : undefined}>
-                {addingTime ? 'Extending…' : ttlToDays(stamp.batchTTL)}
-              </span>
-            </button>
-          )}
-          <span style={{ color: 'rgb(var(--border))' }}>|</span>
-          <span style={{ color: 'rgb(var(--fg-muted))' }}>{itemSummary}</span>
-        </div>
-      </div>
-    </div>
+            <AlertTriangle size={11} />
+            {fixingAvailability ? 'Pushing…' : 'Availability · Fix'}
+          </button>
+        )
+      }
+    />
   )
 }
 
@@ -2201,15 +1952,18 @@ function PendingUploadRow({
           <File size={12} style={{ color: 'rgb(var(--fg-muted))' }} />
         )}
       </div>
-      <span className="flex-1 min-w-0 text-xs font-medium truncate">{transfer.name}</span>
+      <span className="flex-1 min-w-[7rem] text-xs font-medium truncate">{transfer.name}</span>
       <span
         className="text-xs shrink-0 hidden sm:block w-[4.5rem] text-right whitespace-nowrap tabular-nums"
         style={{ color: 'rgb(var(--fg-muted))' }}
       >
         {transfer.bytes !== undefined ? formatBytes(transfer.bytes) : ''}
       </span>
-      <div className="flex items-center gap-2 shrink-0">
-        <div className="w-24 h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'rgb(var(--border))' }}>
+      <div className="flex items-center justify-end gap-2 shrink min-w-0 overflow-hidden">
+        <div
+          className="w-24 shrink min-w-0 h-1 rounded-full overflow-hidden"
+          style={{ backgroundColor: 'rgb(var(--border))' }}
+        >
           <div
             className="h-full rounded-full transition-all"
             style={{
@@ -2781,14 +2535,49 @@ function sharedDownloadId(driveId: string, ref: string, row: number): string {
   return `dl:shared:${driveId}:${ref}:${row}`
 }
 
+/** Who shared a drive, as shown: the name the user gave, a contact label for the publisher key, or the short key. */
+function sharedFromLabel(drive: import('../hooks/useSharedDrives').SharedDrive): { label?: string; text: string } {
+  let label = drive.fromLabel
+
+  if (!label) {
+    try {
+      const labels: Record<string, string> = JSON.parse(localStorage.getItem('nook-grantee-labels') ?? '{}')
+      const pubClean = drive.actPublisher.toLowerCase().replace('0x', '')
+
+      // D10: exact match only — an empty key or a hex substring must never label a publisher.
+      for (const [key, value] of Object.entries(labels)) {
+        const keyClean = key.toLowerCase().replace('0x', '')
+
+        if (keyClean.length > 0 && keyClean === pubClean) {
+          label = value
+          break
+        }
+      }
+    } catch {
+      // unreadable labels — the short key
+    }
+  }
+
+  return { label, text: label ?? `${drive.actPublisher.slice(0, 8)}…` }
+}
+
+function sharedDriveSize(drive: import('../hooks/useSharedDrives').SharedDrive): number | null {
+  return drive.files ? drive.files.reduce((sum, f) => sum + (f.size || 0), 0) : null
+}
+
 function SharedDriveCard({
   drive,
   onRemove,
   onRefresh,
+  fileSort,
+  onPickFileSort,
 }: {
   drive: import('../hooks/useSharedDrives').SharedDrive
   onRemove: () => void
   onRefresh?: () => void
+  /** Order of the files of an opened drive (one choice for all shared drives). */
+  fileSort: SortChoice<FileSortKey>
+  onPickFileSort: (column: FileSortKey) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [editingName, setEditingName] = useState(false)
@@ -2878,39 +2667,32 @@ function SharedDriveCard({
     }
   }
 
-  // Look up label for the publisher key from grantee labels
-  const granteeLabels: Record<string, string> = (() => {
-    try {
-      return JSON.parse(localStorage.getItem('nook-grantee-labels') ?? '{}')
-    } catch {
-      return {}
-    }
-  })()
+  const { label: publisherLabel, text: fromText } = sharedFromLabel(drive)
+  const columns = sharedColumns(useListWidth())
+  const totalSize = sharedDriveSize(drive)
+  // Sorted for show; `row` stays the file's place in the drive (downloads are keyed by it).
+  const sortedFiles = sortFiles(
+    (drive.files ?? []).map((file, row) => ({
+      file,
+      row,
+      id: `${file.reference}:${row}`,
+      name: file.name,
+      sizeBytes: file.size,
+      uploaded: null,
+    })),
+    fileSort,
+  )
 
-  function findPublisherLabel(): string | undefined {
-    const pubClean = drive.actPublisher.toLowerCase().replace('0x', '')
+  /**
+   * A typed name (the drive's, or who it is from). Saved through persistDrive
+   * so the list re-reads it: the row shows the new value and takes its new
+   * place in the order at once. Empty or unchanged: nothing is written.
+   */
+  function saveText(field: 'name' | 'fromLabel', typed: string) {
+    const value = typed.trim()
 
-    for (const [key, label] of Object.entries(granteeLabels)) {
-      const keyClean = key.toLowerCase().replace('0x', '')
-
-      // D10: exact match only. The previous bidirectional `includes()` meant an
-      // empty-string key matched every publisher, and any key that was a hex
-      // substring of the publisher (or vice-versa) produced a false label.
-      if (keyClean.length > 0 && keyClean === pubClean) return label
-    }
-
-    return undefined
-  }
-
-  const publisherLabel = drive.fromLabel ?? findPublisherLabel()
-
-  function saveToLocalStorage(partial: Record<string, string>) {
-    const drives: import('../hooks/useSharedDrives').SharedDrive[] = JSON.parse(
-      localStorage.getItem('nook-shared-drives') ?? '[]',
-    )
-    const updated = drives.map(d => (d.id === drive.id ? { ...d, ...partial } : d))
-    localStorage.setItem('nook-shared-drives', JSON.stringify(updated))
-    sendDriveOps([{ kind: 'shared', op: 'patch', id: drive.id, changes: { ...partial } }])
+    if (!value || value === (drive[field] ?? '')) return
+    persistDrive({ [field]: value })
   }
 
   async function downloadFile(ref: string, _fileHistoryRef: string, fileName: string, row: number) {
@@ -2947,137 +2729,170 @@ function SharedDriveCard({
   return (
     <div className="border-b" style={{ borderColor: 'rgb(var(--border))' }}>
       <div
-        className="flex items-center gap-3 px-4 py-3 hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer"
+        className={`${ROW_GRID} h-[46px] hover:bg-[rgb(var(--bg-surface))] transition-colors cursor-pointer`}
+        style={{ gridTemplateColumns: columns.template }}
         onClick={() => drive.files?.length && setExpanded(v => !v)}
       >
-        {drive.files?.length ? (
-          <span style={{ color: 'rgb(var(--fg-muted))' }}>
-            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          </span>
-        ) : (
-          <span className="w-[13px]" />
-        )}
-        <Users size={14} className="shrink-0" style={{ color: 'rgb(var(--accent))' }} />
+        {/* Name and marks */}
+        <div className="flex items-center gap-3 min-w-0">
+          {drive.files?.length ? (
+            <span className="shrink-0" style={{ color: 'rgb(var(--fg-muted))' }} aria-hidden="true">
+              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </span>
+          ) : (
+            <span className="w-[13px] shrink-0" />
+          )}
+          <Users size={14} className="shrink-0" style={{ color: 'rgb(var(--accent))' }} />
 
-        {/* Drive name — editable */}
-        {editingName ? (
-          <input
-            autoFocus
-            value={nameInput}
-            onChange={e => setNameInput(e.target.value)}
-            onBlur={() => {
-              if (nameInput.trim()) saveToLocalStorage({ name: nameInput.trim() })
-              setEditingName(false)
-            }}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && nameInput.trim()) {
-                saveToLocalStorage({ name: nameInput.trim() })
+          {/* Drive name — editable */}
+          {editingName ? (
+            <input
+              autoFocus
+              value={nameInput}
+              onChange={e => setNameInput(e.target.value)}
+              onBlur={() => {
+                saveText('name', nameInput)
                 setEditingName(false)
-              }
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && nameInput.trim()) {
+                  saveText('name', nameInput)
+                  setEditingName(false)
+                }
 
-              if (e.key === 'Escape') setEditingName(false)
-            }}
-            onClick={e => e.stopPropagation()}
-            className="text-sm font-medium bg-transparent border-b outline-none flex-1 min-w-0"
-            style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
-          />
-        ) : (
-          <span className="text-sm font-medium truncate flex-1 group/name flex items-center gap-1 min-w-0">
-            <span className="truncate">{drive.name}</span>
-            {drive.revokedAt && (
-              <span
-                className="ml-1 text-[10px] font-sans font-medium px-1.5 py-0.5 rounded whitespace-nowrap"
-                title="The owner removed your access. Files you could already open may still open (they were shared before the change). If you're re-invited, press refresh."
-                style={{ backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }}
+                if (e.key === 'Escape') setEditingName(false)
+              }}
+              onClick={e => e.stopPropagation()}
+              className="text-sm font-medium bg-transparent border-b outline-none flex-1 min-w-0"
+              style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
+            />
+          ) : (
+            <span className="text-sm font-medium truncate flex-1 group/name flex items-center gap-1 min-w-0">
+              <span className="truncate" title={drive.name}>
+                {drive.name}
+              </span>
+              {drive.revokedAt && (
+                <span
+                  className="ml-1 text-[10px] font-sans font-medium px-1.5 py-0.5 rounded whitespace-nowrap shrink-[1000] min-w-0 overflow-hidden"
+                  title="The owner removed your access. Files you could already open may still open (they were shared before the change). If you're re-invited, press refresh."
+                  style={{ backgroundColor: 'rgba(239,68,68,0.12)', color: '#ef4444' }}
+                >
+                  access removed
+                </span>
+              )}
+              <button
+                onClick={e => {
+                  e.stopPropagation()
+                  setNameInput(drive.name)
+                  setEditingName(true)
+                }}
+                className="opacity-0 group-hover/name:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
+                style={{ color: 'rgb(var(--fg-muted))' }}
+                aria-label={`Rename ${drive.name}`}
               >
-                access removed
+                <Pencil size={10} />
+              </button>
+            </span>
+          )}
+        </div>
+
+        {columns.size && (
+          <span className="text-xs truncate tabular-nums" style={{ color: 'rgb(var(--fg-muted))' }}>
+            {totalSize === null ? '—' : formatBytes(totalSize)}
+          </span>
+        )}
+        {columns.items && (
+          <span className="text-xs truncate" style={{ color: 'rgb(var(--fg-muted))' }}>
+            {drive.files ? `${drive.files.length} file${drive.files.length !== 1 ? 's' : ''}` : '—'}
+          </span>
+        )}
+
+        {/* From — editable */}
+        {columns.from && (
+          <div className="flex items-center min-w-0">
+            {editingFrom ? (
+              <input
+                autoFocus
+                value={fromInput}
+                onChange={e => setFromInput(e.target.value)}
+                onBlur={() => {
+                  saveText('fromLabel', fromInput)
+                  setEditingFrom(false)
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && fromInput.trim()) {
+                    saveText('fromLabel', fromInput)
+                    setEditingFrom(false)
+                  }
+
+                  if (e.key === 'Escape') setEditingFrom(false)
+                }}
+                onClick={e => e.stopPropagation()}
+                className="text-xs bg-transparent border-b outline-none w-24"
+                style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
+                placeholder="Name"
+              />
+            ) : (
+              <span
+                className="text-xs min-w-0 group/from flex items-center gap-1"
+                style={{ color: 'rgb(var(--fg-muted))' }}
+                title={publisherLabel ? undefined : drive.actPublisher}
+              >
+                <span className="truncate">{fromText}</span>
+                <button
+                  onClick={e => {
+                    e.stopPropagation()
+                    setFromInput(publisherLabel ?? '')
+                    setEditingFrom(true)
+                  }}
+                  className="opacity-0 group-hover/from:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
+                  aria-label="Name who shared this drive"
+                  style={{ color: 'rgb(var(--fg-muted))' }}
+                >
+                  <Pencil size={9} />
+                </button>
               </span>
             )}
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                setNameInput(drive.name)
-                setEditingName(true)
-              }}
-              className="opacity-0 group-hover/name:opacity-100 transition-opacity shrink-0"
-              style={{ color: 'rgb(var(--fg-muted))' }}
-            >
-              <Pencil size={10} />
-            </button>
-          </span>
+          </div>
         )}
 
-        <span className="text-xs shrink-0" style={{ color: 'rgb(var(--fg-muted))' }}>
-          {drive.files?.length ? `${drive.files.length} file${drive.files.length !== 1 ? 's' : ''}` : ''}
-        </span>
-
-        {/* From label — editable */}
-        {editingFrom ? (
-          <input
-            autoFocus
-            value={fromInput}
-            onChange={e => setFromInput(e.target.value)}
-            onBlur={() => {
-              if (fromInput.trim()) saveToLocalStorage({ fromLabel: fromInput.trim() })
-              setEditingFrom(false)
-            }}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && fromInput.trim()) {
-                saveToLocalStorage({ fromLabel: fromInput.trim() })
-                setEditingFrom(false)
-              }
-
-              if (e.key === 'Escape') setEditingFrom(false)
-            }}
-            onClick={e => e.stopPropagation()}
-            className="text-xs bg-transparent border-b outline-none w-24"
-            style={{ borderColor: 'rgb(var(--accent))', color: 'rgb(var(--fg))' }}
-            placeholder="Name"
-          />
-        ) : (
+        {columns.added && (
           <span
-            className="text-xs shrink-0 group/from flex items-center gap-1"
+            className="text-xs truncate"
             style={{ color: 'rgb(var(--fg-muted))' }}
+            title={drive.addedAt ? new Date(drive.addedAt).toLocaleString() : undefined}
           >
-            from {publisherLabel ?? `${drive.actPublisher.slice(0, 8)}…`}
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                setFromInput(publisherLabel ?? '')
-                setEditingFrom(true)
-              }}
-              className="opacity-0 group-hover/from:opacity-100 transition-opacity"
-              style={{ color: 'rgb(var(--fg-muted))' }}
-            >
-              <Pencil size={9} />
-            </button>
+            {uploadDayLabel(drive.addedAt || null)}
           </span>
         )}
-        {drive.feedTopic && (
+
+        <div className="flex items-center justify-end gap-1">
+          {drive.feedTopic && (
+            <button
+              onClick={async e => {
+                e.stopPropagation()
+                await handleRefresh()
+              }}
+              disabled={refreshing}
+              className="shrink-0 w-6 h-6 flex items-center justify-center rounded transition-colors disabled:opacity-40"
+              style={{ color: 'rgb(var(--accent))' }}
+              title="Sync"
+            >
+              <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
+            </button>
+          )}
           <button
-            onClick={async e => {
+            onClick={e => {
               e.stopPropagation()
-              await handleRefresh()
+              onRemove()
             }}
-            disabled={refreshing}
-            className="shrink-0 w-6 h-6 flex items-center justify-center rounded transition-colors disabled:opacity-40"
-            style={{ color: 'rgb(var(--accent))' }}
-            title="Sync"
+            className="shrink-0 w-6 h-6 flex items-center justify-center rounded transition-colors hover:text-[rgb(var(--fg))]"
+            style={{ color: 'rgb(var(--fg-muted))' }}
+            title="Forget — removes it from your list"
           >
-            <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
+            <X size={12} />
           </button>
-        )}
-        <button
-          onClick={e => {
-            e.stopPropagation()
-            onRemove()
-          }}
-          className="shrink-0 w-6 h-6 flex items-center justify-center rounded transition-colors hover:text-[rgb(var(--fg))]"
-          style={{ color: 'rgb(var(--fg-muted))' }}
-          title="Forget — removes it from your list"
-        >
-          <X size={12} />
-        </button>
+        </div>
       </div>
 
       {refreshNote && (
@@ -3094,13 +2909,25 @@ function SharedDriveCard({
 
       {expanded && drive.files && (
         <div className="border-t py-2 px-6" style={{ borderColor: 'rgb(var(--border))' }}>
-          {drive.files.map((file, row) => {
+          <div className="flex items-center gap-3 px-2 h-7">
+            <span className="w-3 shrink-0" aria-hidden="true" />
+            <span className="flex-1 min-w-0 flex items-center">
+              <SortButton label="Name" column="name" choice={fileSort} onPick={onPickFileSort} />
+            </span>
+            <span className="shrink-0 flex items-center">
+              <SortButton label="Size" column="size" choice={fileSort} onPick={onPickFileSort} />
+            </span>
+            <span className="w-6 shrink-0" aria-hidden="true" />
+          </div>
+          {sortedFiles.map(({ file, row }) => {
             const dl = sharedDownloads.find(t => t.id === sharedDownloadId(drive.id, file.reference, row))
 
             return (
               <div key={`${file.reference}:${row}`} className="flex items-center gap-3 px-2 py-2">
                 <Lock size={12} style={{ color: 'rgb(var(--accent))' }} />
-                <span className="text-xs font-medium flex-1 truncate">{file.name}</span>
+                <span className="text-xs font-medium flex-1 min-w-0 truncate" title={file.name}>
+                  {file.name}
+                </span>
                 <span className="text-xs shrink-0" style={{ color: 'rgb(var(--fg-muted))' }}>
                   {formatBytes(file.size)}
                 </span>
@@ -3222,6 +3049,63 @@ export default function Drive() {
   const [activeDriveId, setActiveDriveId] = useState<string | null>(null)
   const [showBuyModal, setShowBuyModal] = useState(false)
   const [expiredOpen, setExpiredOpen] = useState(false)
+  // The drive's name is being edited in the header inside the drive.
+  const [renamingDrive, setRenamingDrive] = useState(false)
+  // The order of the drive list and of the files inside a drive, as last chosen.
+  const [driveSort, setDriveSort] = useState<SortChoice<DriveSortKey>>(() =>
+    loadSort(localStorage, DRIVE_SORT_STORAGE, DRIVE_SORT_KEYS, DEFAULT_DRIVE_SORT),
+  )
+  const [fileSort, setFileSort] = useState<SortChoice<FileSortKey>>(() =>
+    loadSort(localStorage, FILE_SORT_STORAGE, FILE_SORT_KEYS, DEFAULT_FILE_SORT),
+  )
+
+  const [sharedSort, setSharedSort] = useState<SortChoice<SharedSortKey>>(() =>
+    loadSort(localStorage, SHARED_SORT_STORAGE, SHARED_SORT_KEYS, DEFAULT_SHARED_SORT),
+  )
+  const [sharedFileSort, setSharedFileSort] = useState<SortChoice<FileSortKey>>(() =>
+    loadSort(localStorage, SHARED_FILE_SORT_STORAGE, SHARED_FILE_SORT_KEYS, DEFAULT_SHARED_FILE_SORT),
+  )
+
+  function pickSharedSort(key: SharedSortKey) {
+    const next = nextSort(sharedSort, key, SHARED_FIRST_DIR)
+
+    setSharedSort(next)
+    saveSort(localStorage, SHARED_SORT_STORAGE, next)
+  }
+
+  function pickSharedFileSort(key: FileSortKey) {
+    const next = nextSort(sharedFileSort, key, FILE_FIRST_DIR)
+
+    setSharedFileSort(next)
+    saveSort(localStorage, SHARED_FILE_SORT_STORAGE, next)
+  }
+
+  const sortedShared = sortShared(
+    sharedDrives.drives.map(drive => ({
+      drive,
+      id: drive.id,
+      name: drive.name,
+      sizeBytes: sharedDriveSize(drive),
+      items: drive.files ? drive.files.length : null,
+      from: sharedFromLabel(drive).text,
+      added: drive.addedAt || null,
+    })),
+    sharedSort,
+  )
+
+  function pickDriveSort(key: DriveSortKey) {
+    const next = nextSort(driveSort, key, DRIVE_FIRST_DIR)
+
+    setDriveSort(next)
+    saveSort(localStorage, DRIVE_SORT_STORAGE, next)
+  }
+
+  function pickFileSort(key: FileSortKey) {
+    const next = nextSort(fileSort, key, FILE_FIRST_DIR)
+
+    setFileSort(next)
+    saveSort(localStorage, FILE_SORT_STORAGE, next)
+  }
   const [showExtendModal, setShowExtendModal] = useState<string | null>(null) // batchID
   const [showShareModal, setShowShareModal] = useState<string | null>(null) // batchID
   // #135: when the "Notify recipients" prompt opens the modal, the bulk
@@ -3302,6 +3186,7 @@ export default function Drive() {
   useEffect(() => {
     setUpdatedSharedDrive(false)
     setRepublishState(null)
+    setRenamingDrive(false)
   }, [activeDriveId])
 
   // Re-encrypt + re-upload a drive's files under its current ACT, then refresh
@@ -3383,6 +3268,62 @@ export default function Drive() {
   // So no normal drive is shown, opened or extended before then.
   const drivesKnown = reclaimableData !== undefined
   const allStamps = classicDriveStamps(stamps, reclaimableIdSet(reclaimableData))
+
+  /** The automatic-extension mark of a drive (#129, #138), or null when it is off. */
+  function autoExtendOf(batchId: string): AutoExtendMark | null {
+    const setting = autoExtendSettings[batchId.toLowerCase()]
+
+    return autoExtendMark({
+      on: setting?.enabled,
+      months: setting?.months,
+      upcoming: Boolean(setting?.notifiedUpcomingAt),
+      failed: Boolean(setting?.lastFailure),
+      failedReason: setting?.lastFailure?.reason,
+    })
+  }
+
+  // Both drive types in one list, in the order the column names set. Each
+  // entry carries the plain values to sort by; the cards work out the rest.
+  type DriveEntry = DriveSortRow &
+    (
+      | { kind: 'deletable'; drive: ReclaimableDrive; stamp?: Stamp }
+      | { kind: 'normal'; stamp: Stamp; records: UploadRecord[]; folders: DriveFolder[] }
+    )
+  const driveEntries: DriveEntry[] = [
+    ...reclaimableDrives.map((drive): DriveEntry => {
+      const stamp = stamps?.find(s => s.batchID.toLowerCase() === drive.batchId)
+
+      return {
+        kind: 'deletable',
+        drive,
+        stamp,
+        id: drive.batchId,
+        name: driveLabel(drive.batchId, stamp?.label) || drive.label || drive.batchId,
+        sizeBytes: depthToBytes(drive.depth),
+        items: drive.files.length + drive.folders.length,
+        lastUpload: reclaimableLastUpload(drive),
+        ttlSeconds: stamp?.usable ? stamp.batchTTL : (drive.batchTTL ?? null),
+      }
+    }),
+    ...allStamps.map((stamp): DriveEntry => {
+      const driveRecords = records.filter(r => r.driveId === stamp.batchID)
+      const driveFolders = folders.filter(f => f.driveId === stamp.batchID)
+
+      return {
+        kind: 'normal',
+        stamp,
+        records: driveRecords,
+        folders: driveFolders,
+        id: stamp.batchID,
+        name: driveLabel(stamp.batchID, stamp.label) || stamp.batchID,
+        sizeBytes: depthToBytes(stamp.depth),
+        items: driveRecords.length + driveFolders.length,
+        lastUpload: lastUploadOf(driveRecords.map(r => r.uploadedAt)),
+        ttlSeconds: stamp.usable ? stamp.batchTTL : null,
+      }
+    }),
+  ]
+  const sortedDrives = sortDrives(driveEntries, driveSort)
   const drivesNotLoaded = (
     <div className="flex items-center gap-2 py-10 justify-center text-xs" style={{ color: 'rgb(var(--fg-muted))' }}>
       {reclaimableFailed ? (
@@ -3464,8 +3405,8 @@ export default function Drive() {
   if (!activeDriveId) {
     return (
       <div className="p-6">
-        {/* Header */}
-        <div className="flex items-center gap-3 mb-4">
+        {/* Header — wraps on a narrow window instead of pushing the page sideways */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-4">
           <button
             onClick={toggleSidebar}
             aria-label="Toggle sidebar"
@@ -3486,7 +3427,7 @@ export default function Drive() {
 
           <div className="flex-1" />
 
-          <div className="relative w-[280px] shrink-0">
+          <div className="relative w-[280px] max-w-full shrink">
             <Search
               size={12}
               className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -3540,7 +3481,6 @@ export default function Drive() {
                   <RecordRow
                     key={record.id}
                     record={record}
-                    liveExpiresAt={liveExpiresAt(record)}
                     copiedId={copiedId}
                     downloadErrors={downloadErrors}
                     gatewayUrl={gatewayUrl}
@@ -3562,16 +3502,19 @@ export default function Drive() {
               No shared drives yet. When someone shares a drive with you, paste the share link here.
             </p>
           ) : (
-            <div className="border-t" style={{ borderColor: 'rgb(var(--border))' }}>
-              {sharedDrives.drives.map(drive => (
+            <DriveList>
+              <SharedListHeader choice={sharedSort} onPick={pickSharedSort} />
+              {sortedShared.map(({ drive }) => (
                 <SharedDriveCard
                   key={drive.id}
                   drive={drive}
                   onRemove={() => sharedDrives.remove(drive.id)}
                   onRefresh={() => sharedDrives.reload()}
+                  fileSort={sharedFileSort}
+                  onPickFileSort={pickSharedFileSort}
                 />
               ))}
-            </div>
+            </DriveList>
           )
         ) : stamps === undefined ? null : !drivesKnown ? (
           drivesNotLoaded
@@ -3612,61 +3555,40 @@ export default function Drive() {
           </div>
         ) : (
           /* Drive list */
-          <div className="border-t" style={{ borderColor: 'rgb(var(--border))' }}>
-            {reclaimableDrives.map(drive => (
-              <ReclaimableDriveCard
-                key={drive.batchId}
-                drive={drive}
-                stamp={stamps?.find(s => s.batchID.toLowerCase() === drive.batchId)}
-                customName={driveLabel(
-                  drive.batchId,
-                  stamps?.find(s => s.batchID.toLowerCase() === drive.batchId)?.label,
-                )}
-                autoExtendOn={autoExtendSettings[drive.batchId]?.enabled}
-                autoExtendMonths={autoExtendSettings[drive.batchId]?.months}
-                autoExtendUpcoming={Boolean(autoExtendSettings[drive.batchId]?.notifiedUpcomingAt)}
-                autoExtendFailed={Boolean(autoExtendSettings[drive.batchId]?.lastFailure)}
-                autoExtendFailedReason={autoExtendSettings[drive.batchId]?.lastFailure?.reason}
-                onAutoExtend={() => setShowExtendModal(drive.batchId)}
-                onOpen={() => setActiveDriveId(drive.batchId)}
-                onExtend={() => setShowExtendModal(drive.batchId)}
-                onRename={name => renameDrive(drive.batchId, name)}
-              />
-            ))}
-            {allStamps.map(stamp => (
-              <DriveCard
-                key={stamp.batchID}
-                stamp={stamp}
-                records={records.filter(r => r.driveId === stamp.batchID)}
-                folders={folders.filter(f => f.driveId === stamp.batchID)}
-                gatewayUrl={gatewayUrl}
-                copiedId={copiedId}
-                autoExtendOn={autoExtendSettings[stamp.batchID.toLowerCase()]?.enabled}
-                autoExtendMonths={autoExtendSettings[stamp.batchID.toLowerCase()]?.months}
-                autoExtendUpcoming={Boolean(autoExtendSettings[stamp.batchID.toLowerCase()]?.notifiedUpcomingAt)}
-                autoExtendFailed={Boolean(autoExtendSettings[stamp.batchID.toLowerCase()]?.lastFailure)}
-                autoExtendFailedReason={autoExtendSettings[stamp.batchID.toLowerCase()]?.lastFailure?.reason}
-                onAutoExtend={() => setShowExtendModal(stamp.batchID)}
-                customName={driveLabel(stamp.batchID, stamp.label)}
-                encrypted={driveMetadata.isEncrypted(stamp.batchID)}
-                granteeCount={driveMetadata.get(stamp.batchID)?.granteeCount}
-                wrapperRef={driveMetadata.get(stamp.batchID)?.lastWrapperRef}
-                onOpen={folderId => {
-                  setActiveDriveId(stamp.batchID)
-
-                  if (folderId) setOpenFolderId(folderId)
-                }}
-                onShare={() => setShowShareModal(stamp.batchID)}
-                onExtend={() => setShowExtendModal(stamp.batchID)}
-                onRename={name => renameDrive(stamp.batchID, name)}
-                onCopy={copyHash}
-                onUpdate={setUpdatingId}
-                onDownload={handleDownload}
-                onRemove={remove}
-                onSetENS={setEnsRecordId}
-                onMoveToFolder={moveToFolder}
-              />
-            ))}
+          <DriveList>
+            <DriveListHeader choice={driveSort} onPick={pickDriveSort} />
+            {sortedDrives.map(entry =>
+              entry.kind === 'deletable' ? (
+                <ReclaimableDriveCard
+                  key={entry.id}
+                  drive={entry.drive}
+                  stamp={entry.stamp}
+                  customName={driveLabel(entry.drive.batchId, entry.stamp?.label)}
+                  autoExtend={autoExtendOf(entry.drive.batchId)}
+                  onAutoExtend={() => setShowExtendModal(entry.drive.batchId)}
+                  onOpen={() => setActiveDriveId(entry.drive.batchId)}
+                  onExtend={() => setShowExtendModal(entry.drive.batchId)}
+                  onRename={name => renameDrive(entry.drive.batchId, name)}
+                />
+              ) : (
+                <DriveCard
+                  key={entry.id}
+                  stamp={entry.stamp}
+                  records={entry.records}
+                  folders={entry.folders}
+                  autoExtend={autoExtendOf(entry.stamp.batchID)}
+                  onAutoExtend={() => setShowExtendModal(entry.stamp.batchID)}
+                  customName={driveLabel(entry.stamp.batchID, entry.stamp.label)}
+                  encrypted={driveMetadata.isEncrypted(entry.stamp.batchID)}
+                  granteeCount={driveMetadata.get(entry.stamp.batchID)?.granteeCount}
+                  wrapperRef={driveMetadata.get(entry.stamp.batchID)?.lastWrapperRef}
+                  onOpen={() => setActiveDriveId(entry.stamp.batchID)}
+                  onShare={() => setShowShareModal(entry.stamp.batchID)}
+                  onExtend={() => setShowExtendModal(entry.stamp.batchID)}
+                  onRename={name => renameDrive(entry.stamp.batchID, name)}
+                />
+              ),
+            )}
 
             {/* Expired drives (#106): collapsed record of drives whose storage
                 period ran out with files still on them. Empty expired drives
@@ -3692,7 +3614,7 @@ export default function Drive() {
                   ))}
               </div>
             )}
-          </div>
+          </DriveList>
         )}
 
         {showAddSharedModal && (
@@ -3812,6 +3734,11 @@ export default function Drive() {
             activeReclaimable.batchId,
             stamps?.find(s => s.batchID.toLowerCase() === activeReclaimable.batchId)?.label,
           )}
+          autoExtend={autoExtendOf(activeReclaimable.batchId)}
+          onExtend={() => setShowExtendModal(activeReclaimable.batchId)}
+          onRename={name => renameDrive(activeReclaimable.batchId, name)}
+          fileSort={fileSort}
+          onPickFileSort={pickFileSort}
           onBack={() => setActiveDriveId(null)}
         />
         {/* Bell deep link opens the drive with the Extend modal on top (#138) */}
@@ -3873,15 +3800,6 @@ export default function Drive() {
     setDraggingId(id)
   }
 
-  // Per-file expiry from the drive's LIVE stamp TTL — matches what the drive
-  // list shows. The record's own expiresAt (frozen at upload) is only the
-  // fallback when the stamp isn't in Bee's list.
-  function liveExpiresAt(record: UploadRecord): number | undefined {
-    const stamp = stamps?.find(s => s.batchID === record.driveId)
-
-    return stamp?.usable ? Date.now() + stamp.batchTTL * 1000 : undefined
-  }
-
   const commonRowProps = {
     copiedId,
     downloadErrors,
@@ -3929,7 +3847,24 @@ export default function Drive() {
 
   // ── Drive view ───────────────────────────────────────────────────────────────
 
-  const driveName = activeDrive?.label || (activeDriveId ? `${activeDriveId.slice(0, 8)}…` : 'Drive')
+  // The same name as on the drive list: a rename still on its way to the node
+  // (or kept in this browser) shows here too.
+  const namedDrive = activeDriveId ? driveLabel(activeDriveId, activeDrive?.label) : undefined
+  const driveName = namedDrive || (activeDriveId ? `${activeDriveId.slice(0, 8)}…` : 'Drive')
+  // The three-dot menu of this drive — the same actions as on the drive list.
+  const driveMenu =
+    activeDriveId && activeDrive ? (
+      <DriveActionsMenu
+        onExtend={() => setShowExtendModal(activeDriveId)}
+        onAutoExtend={() => setShowExtendModal(activeDriveId)}
+        onShare={driveMetadata.isEncrypted(activeDriveId) ? () => setShowShareModal(activeDriveId) : undefined}
+        onRename={() => {
+          setOpenFolderId(null)
+          setRenamingDrive(true)
+        }}
+        extendDisabled={!activeDrive.usable}
+      />
+    ) : null
 
   // Folders and records scoped to the active drive + current folder view
   const driveFolders = folders.filter(f => f.driveId === activeDriveId)
@@ -3937,9 +3872,19 @@ export default function Drive() {
   const visibleFolders = openFolderId
     ? driveFolders.filter(f => f.parentFolderId === openFolderId)
     : driveFolders.filter(f => !f.parentFolderId)
-  const visibleRecords = openFolderId
-    ? driveRecords.filter(r => r.folderId === openFolderId)
-    : driveRecords.filter(r => !r.folderId)
+  // Files in the chosen order; folders stay on top, uploads still running above the files.
+  const visibleRecords = sortFiles(
+    (openFolderId ? driveRecords.filter(r => r.folderId === openFolderId) : driveRecords.filter(r => !r.folderId)).map(
+      record => ({
+        record,
+        id: record.id,
+        name: record.name,
+        sizeBytes: record.size ?? 0,
+        uploaded: record.uploadedAt ?? null,
+      }),
+    ),
+    fileSort,
+  ).map(row => row.record)
   // Newest upload still running for this drive: a new upload, its network
   // step, or a site update.
   const resumedUpload = allTransfers
@@ -3964,7 +3909,7 @@ export default function Drive() {
     <div className="p-6">
       {/* Breadcrumb */}
       {openFolderId ? (
-        <div className="flex items-center gap-2 mb-6">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-2 mb-6">
           <button
             onClick={() => {
               setOpenFolderId(null)
@@ -3997,9 +3942,10 @@ export default function Drive() {
             <FolderPlus size={12} />
             New subfolder
           </button>
+          {driveMenu}
         </div>
       ) : (
-        <div className="flex items-center gap-2 mb-6">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-2 mb-6">
           <button
             onClick={() => {
               setActiveDriveId(null)
@@ -4012,7 +3958,28 @@ export default function Drive() {
             Drive
           </button>
           <span style={{ color: 'rgb(var(--fg-muted))' }}>/</span>
-          <span className="flex-1 text-sm font-medium">{driveName}</span>
+          {renamingDrive && activeDriveId ? (
+            <InlineRename
+              initial={namedDrive ?? ''}
+              className="text-sm font-medium"
+              onCommit={name => {
+                renameDrive(activeDriveId, name)
+                setRenamingDrive(false)
+              }}
+              onCancel={() => setRenamingDrive(false)}
+            />
+          ) : (
+            <span className="text-sm font-medium truncate min-w-0">{driveName}</span>
+          )}
+          {activeDrive && (
+            <DriveHeaderStatus
+              stamp={activeDrive}
+              records={driveRecords}
+              autoExtend={autoExtendOf(activeDrive.batchID)}
+              onExtend={() => setShowExtendModal(activeDrive.batchID)}
+            />
+          )}
+          <span className="flex-1" />
           <button
             onClick={() => setAddingFile(v => !v)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0"
@@ -4054,6 +4021,7 @@ export default function Drive() {
               </button>
             </>
           )}
+          {driveMenu}
         </div>
       )}
 
@@ -4253,6 +4221,14 @@ export default function Drive() {
         </div>
       )}
 
+      {visibleRecords.length > 0 && (
+        <FileListHeader
+          choice={fileSort}
+          onPick={pickFileSort}
+          actionsWidth={fileActionsWidth(driveMetadata.isEncrypted(activeDriveId), commonRowProps.reserveEnsSlot)}
+        />
+      )}
+
       {/* Uploads still in their first step (R5-2) — same row treatment as
           a record that is storing on the network. */}
       {pendingUploads.length > 0 && (
@@ -4294,7 +4270,7 @@ export default function Drive() {
           style={{ borderColor: 'rgb(var(--border))' }}
         >
           {visibleRecords.map(record => (
-            <RecordRow key={record.id} record={record} liveExpiresAt={liveExpiresAt(record)} {...commonRowProps} />
+            <RecordRow key={record.id} record={record} {...commonRowProps} />
           ))}
         </div>
       ) : visibleFolders.length === 0 && pendingUploads.length === 0 && !addingFile && !creatingFolder ? (
